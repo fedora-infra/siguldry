@@ -185,7 +185,7 @@ impl OstreeSigner {
         }
         tracing::debug!(?ref_command, "Successfully ran reference update command");
         tracing::info!("Successfully updated OSTree reference to the signed commit");
-        crate::metrics_utils::ostree_signed(ostree.reference).increment(1);
+        crate::metrics_utils::ostree_signed().increment(1);
 
         Ok(())
     }

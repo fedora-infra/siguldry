@@ -87,30 +87,20 @@ pub(crate) fn rpms_resign_active() -> Gauge {
     metrics::gauge!(RPMS_RESIGN_ACTIVE)
 }
 
-pub(crate) fn rpms_resign_queried(koji_tag: String) -> Gauge {
-    metrics::gauge!(
-        description: "The number of RPMs in the tag that have been queried in Koji for a signature",
-        unit: metrics::Unit::Count,
-        RPMS_RESIGN_QUERIED,
-        "resign_koji_tag" => koji_tag,
-    )
+pub(crate) fn rpms_resign_queried() -> Gauge {
+    metrics::gauge!(RPMS_RESIGN_QUERIED)
 }
 
-pub(crate) fn rpms_resign_missing_signature(koji_tag: String) -> Gauge {
-    metrics::gauge!(
-        description: "The number of RPMs in the tag that have been found to need a new signature",
-        unit: metrics::Unit::Count,
-        RPMS_RESIGN_MISSING_SIGNATURE,
-        "resign_koji_tag" => koji_tag,
-    )
+pub(crate) fn rpms_resign_missing_signature() -> Gauge {
+    metrics::gauge!(RPMS_RESIGN_MISSING_SIGNATURE)
 }
 
 pub(crate) fn ostree_sign_time() -> Histogram {
     metrics::histogram!(OSTREE_SIGN_TIME)
 }
 
-pub(crate) fn ostree_signed(reference: String) -> Counter {
-    metrics::counter!(OSTREE_SIGNED, "ref" => reference)
+pub(crate) fn ostree_signed() -> Counter {
+    metrics::counter!(OSTREE_SIGNED)
 }
 
 pub(crate) fn ostree_failed() -> Counter {
@@ -220,23 +210,38 @@ pub(crate) fn init(config: &crate::config::Metrics) -> anyhow::Result<()> {
         RPMS_STORAGE,
     )
     .set(0);
-    metrics::describe_histogram!(
+    let _ = metrics::histogram!(
+        description: "The time it took to run rpmsign",
+        unit: metrics::Unit::Seconds,
         RPMS_SIGN_TIME,
-        metrics::Unit::Seconds,
-        "The time it took to run rpmsign",
     );
 
+    // RPM re-signing metrics
+    metrics::gauge!(
+        description: "The number of RPMs in a Koji tag that have been queried in Koji for an existing signature",
+        unit: metrics::Unit::Count,
+        RPMS_RESIGN_QUERIED,
+    )
+    .set(0);
+    metrics::gauge!(
+        description: "The number of RPMs in a Koji tag that have been found to need a new signature",
+        unit: metrics::Unit::Count,
+        RPMS_RESIGN_MISSING_SIGNATURE,
+    )
+    .set(0);
+
     // OSTree metrics
-    metrics::describe_histogram!(
+    let _ = metrics::histogram!(
+        description: "The time it took to run ostree gpg-sign",
+        unit: metrics::Unit::Seconds,
         OSTREE_SIGN_TIME,
-        metrics::Unit::Seconds,
-        "The time it took to run ostree gpg-sign",
     );
-    metrics::describe_counter!(
+    metrics::counter!(
+        description: "The count of OSTree commits signed",
+        unit: metrics::Unit::Count,
         OSTREE_SIGNED,
-        metrics::Unit::Count,
-        "The count of OSTree commits signed",
-    );
+    )
+    .absolute(0);
     metrics::counter!(
         description: "The total number of OSTree sign requests that failed and will be retried",
         unit: metrics::Unit::Count,
@@ -275,10 +280,10 @@ pub(crate) fn init(config: &crate::config::Metrics) -> anyhow::Result<()> {
         COREOS_SKIPPED,
     )
     .absolute(0);
-    metrics::describe_histogram!(
+    let _ = metrics::histogram!(
+        description: "The time it took to sign a CoreOS artifact",
+        unit: metrics::Unit::Seconds,
         COREOS_SIGN_TIME,
-        metrics::Unit::Seconds,
-        "The time it took to sign a CoreOS artifact",
     );
 
     Ok(())

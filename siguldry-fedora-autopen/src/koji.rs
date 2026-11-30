@@ -236,10 +236,9 @@ impl TagsToSign {
                 let chunk = chunk
                     .extract::<RpmChunk>()
                     .context("Programmer error: failed to extract Koji RPM chunk")?;
-                crate::metrics_utils::rpms_resign_missing_signature(tag.clone())
+                crate::metrics_utils::rpms_resign_missing_signature()
                     .set(chunk.rpms_missing_signature as f64);
-                crate::metrics_utils::rpms_resign_queried(tag.clone())
-                    .set(chunk.rpms_processed as f64);
+                crate::metrics_utils::rpms_resign_queried().set(chunk.rpms_processed as f64);
 
                 tracing::info!(
                     chunk.tag_name,
@@ -248,6 +247,8 @@ impl TagsToSign {
                     chunk.builds_in_chunk,
                     chunk.build_chunks_processed,
                     chunk.rpms_in_build_chunk,
+                    chunk.rpms_missing_signature,
+                    chunk.rpms_processed,
                     "New chunk of RPMs from Koji successfully queried"
                 );
 
