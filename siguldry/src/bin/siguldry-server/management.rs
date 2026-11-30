@@ -1016,7 +1016,7 @@ mod tests {
             })?;
             pkcs11.finalize()?;
 
-            let rsa_key_uri = "pkcs11:model=v1;manufacturer=Kryoptic%20Project;token=test-token;id=%01;object=test-key;type=private";
+            let rsa_key_uri = "pkcs11:manufacturer=Kryoptic%20Project;token=test-token;id=%01;object=test-key;type=private";
             let cert_file = temp_dir.path().join("cert.pem");
             let output = Command::new("openssl")
                 .env("KRYOPTIC_CONF", &hsm_config_path)

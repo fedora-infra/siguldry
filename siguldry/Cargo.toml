@@ -132,6 +132,7 @@ criterion.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+predicates = "3"
 
 [dev-dependencies.siguldry-test]
 workspace = true

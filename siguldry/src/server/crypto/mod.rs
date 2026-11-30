@@ -969,7 +969,7 @@ pub(crate) mod test_utils {
 
         pkcs11.finalize()?;
 
-        let rsa_key_uri = "pkcs11:model=v1;manufacturer=Kryoptic%20Project;token=test-token;id=%01;object=binding-key;type=private";
+        let rsa_key_uri = "pkcs11:manufacturer=Kryoptic%20Project;token=test-token;id=%01;object=binding-key;type=private";
         let cert_file = hsm_dir.path().join("cert0");
         let mut command = Command::new("openssl");
         let output = command

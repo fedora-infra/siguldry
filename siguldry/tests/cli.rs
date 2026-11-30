@@ -165,20 +165,20 @@ async fn pkcs11_list_token() -> anyhow::Result<()> {
         .args(["manage", "pkcs11", "list"])
         .assert()
         .success()
-        .stdout(format!(
-            "Token: siguldry-test-token
+        .stdout(predicates::str::is_match(format!(
+            r#"Token: siguldry-test-token
   Serial number: {}
   Manufacturer: Kryoptic Project
-  Model: v1
-  Module: /usr/lib64/pkcs11/libkryoptic_pkcs11.so
+  Model: [^\n]*
+  Module: /usr/lib64/pkcs11/libkryoptic_pkcs11\.so
   Concurrent requests: Unlimited
   Keys: 2
-    \"{}\" (P256 key) (PKCS#11 ID: 2a)
-    \"{}\" (rsa4k key) (PKCS#11 ID: 01)\n",
+    "{}" \(P256 key\) \(PKCS#11 ID: 2a\)
+    "{}" \(rsa4k key\) \(PKCS#11 ID: 01\)\n"#,
             tokens.first().unwrap().serial_number,
             keys::HSM_EC_KEY_NAME,
             keys::HSM_RSA_KEY_NAME,
-        ));
+        ))?);
 
     instance.halt().await?;
     Ok(())
