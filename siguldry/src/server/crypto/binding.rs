@@ -312,9 +312,10 @@ impl DecryptionHelper for SymmetricHelper {
             &sequoia_openpgp::crypto::SessionKey,
         ) -> bool,
     ) -> sequoia_openpgp::Result<Option<sequoia_openpgp::Cert>> {
+        let policy = StandardPolicy::new();
         for session_key in symmetric_session_keys {
             if session_key
-                .decrypt(&self.password)
+                .decrypt_with_policy(&self.password, &policy)
                 .is_ok_and(|(algorithm, session_key)| decrypt(algorithm, &session_key))
             {
                 return Ok(None);
