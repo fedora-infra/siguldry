@@ -43,7 +43,7 @@ jobs:
     name: Code style checks
     runs-on: ubuntu-26.04
     container:
-      image: quay.io/fedora/fedora:44
+      image: quay.io/fedora/fedora:45
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -153,17 +153,17 @@ jobs:
     strategy:
       matrix:
         container-image:
-          - quay.io/fedora/fedora:44
+          - quay.io/fedora/fedora:45
         # Support current stable and the toolchain that ships with
         # the latest RHEL 10 minor release. 10.1 targets 1.88.
         rust-toolchain: [stable, "1.88"]
         include:
-          - container-image: quay.io/almalinuxorg/almalinux:10.2
+          - container-image: quay.io/almalinuxorg/almalinux:10.3
             rust-toolchain: system
           - container-image: quay.io/centos/centos:stream10
             rust-toolchain: system
-          - container-image: quay.io/fedora/fedora:45
-            rust-toolchain: stable
+          - container-image: quay.io/fedora/fedora:44
+            rust-toolchain: system
           - container-image: quay.io/fedora/fedora:rawhide
             rust-toolchain: stable
     steps:
