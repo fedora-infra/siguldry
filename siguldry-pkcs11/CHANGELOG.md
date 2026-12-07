@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.1] - 2026-12-07
+
+### Changed
+
+- Support for asn1 v0.25; this came with an API-breaking change and thus this is now
+  the minimum supported version (#318)
+
+- Replaced chrono with jiff, as chrono is no longer maintained (#310)
+
 
 ## [4.0.0] - 2026-10-29
 

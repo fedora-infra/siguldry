@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-07
+
+### Changed
+
+- Switched from a deprecated Sequoia API to its replacement. As a result, the minimum
+  supported version of Sequoia is now 2.5 (#313)
+
+- Support for asn1 v0.25; this came with an API-breaking change and thus this is now
+  the minimum supported version (#318)
+
+### Fixed
+
+- CI now passes with Kryoptic 1.5.5+ (#313)
+
+
 ## [0.9.1] - 2026-11-13
 
 ### Added
