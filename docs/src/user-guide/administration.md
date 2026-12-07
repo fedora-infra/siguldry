@@ -276,6 +276,13 @@ systemd-run --pty --wait --collect \
   siguldry-server enter-pin
 ```
 
+The PIN is checked for correctness before proceeding, and the enter-pin call will print out the
+results before returning. If the PIN is wrong, the server will exit with an error.
+
+> [!CAUTION]
+> Most PKCS#11 tokens allow a limited number of PIN entries. If that number is
+> hit, the count can sometimes be reset using a management password. Take care with the PIN entry.
+
 The server will now connect to the bridge.
 
 ## Client

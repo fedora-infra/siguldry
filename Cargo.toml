@@ -43,6 +43,7 @@ tracing-subscriber = { version = "0.3.17", default-features = false }
 tracing-test = "0.2"
 uuid = "1.6"
 zerocopy = "0.8"
+zeroize = { version = "1", features = ["serde"] }
 
 [workspace.lints.rust]
 # Opt in to a few additional lints from rustc

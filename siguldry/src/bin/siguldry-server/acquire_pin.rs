@@ -2,9 +2,9 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::Context;
 use sequoia_openpgp::crypto::Password;
-use siguldry::server::Config;
+use siguldry::server::{Config, ipc};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
 };
 
@@ -20,8 +20,8 @@ pub async fn read(config: &mut Config) -> anyhow::Result<()> {
             anyhow::anyhow!("Server configuration has no bindings with a 'private_key' set!")
         })?;
 
-    let private_key = binding.private_key.as_ref().unwrap();
-    if let Some(pin) = private_key
+    let private_key_uri = binding.private_key.as_ref().unwrap();
+    if let Some(pin) = private_key_uri
         .split(";")
         .find_map(|s| s.strip_prefix("pin-value="))
         .map(Password::from)
@@ -30,7 +30,11 @@ pub async fn read(config: &mut Config) -> anyhow::Result<()> {
         tracing::error!(
             "pkcs11 URI contains a PIN; this should not be used in production deployments"
         );
-        return Ok(());
+        return tokio::time::timeout(
+            Duration::from_secs(15),
+            ipc::Client::validate_binding_pins(config),
+        )
+        .await?;
     }
 
     let runtime_directory = std::env::var("RUNTIME_DIRECTORY")
@@ -55,18 +59,48 @@ pub async fn read(config: &mut Config) -> anyhow::Result<()> {
             ),
         }
     };
-    let (mut read_half, mut write_half) = connection.into_split();
+    let (read_half, mut write_half) = connection.into_split();
 
-    write_half.write_all(private_key.as_bytes()).await?;
-    drop(write_half);
-    let mut pin = String::new();
-    read_half.read_to_string(&mut pin).await?;
+    write_half.write_all(private_key_uri.as_bytes()).await?;
+    write_half.write_all(b"\n").await?;
+    write_half.flush().await?;
+    let pin = BufReader::new(read_half)
+        .lines()
+        .next_line()
+        .await?
+        .context("PIN entry connection closed before providing a PIN")?;
     binding.pin = Some(Password::from(pin));
+    let result = tokio::time::timeout(
+        Duration::from_secs(15),
+        ipc::Client::validate_binding_pins(config),
+    )
+    .await;
 
+    // Write the result back to the user so success/failure is clearer.
+    match &result {
+        Ok(Ok(())) => {
+            write_half
+                .write_all(b"PKCS#11 token unbound successfully\n")
+                .await?;
+        }
+        Ok(Err(e)) => {
+            write_half
+                .write_all(format!("Failed to unbind secrets: {e}\n").as_bytes())
+                .await?;
+        }
+        Err(_timeout) => {
+            write_half
+                .write_all(b"Timed out attempting to unbind secrets; check all the logs?\n")
+                .await?;
+        }
+    }
+
+    write_half.shutdown().await?;
+    drop(write_half);
     if let Err(error) = std::fs::remove_file(&socket_path) {
         tracing::warn!(?socket_path, ?error, "Failed to clean up socket");
     }
     tracing::info!("Successfully read PIN to unbind keys");
 
-    Ok(())
+    result?
 }

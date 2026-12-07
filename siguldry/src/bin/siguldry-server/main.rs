@@ -10,7 +10,7 @@ use siguldry::{
     server::{Config, service::Server},
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
     signal::unix::{SignalKind, signal},
     time::timeout,
@@ -94,13 +94,21 @@ async fn main() -> anyhow::Result<()> {
             .await?;
         }
         cli::Command::EnterPin { socket } => {
-            let mut connection =
-                timeout(Duration::from_secs(3), UnixStream::connect(socket)).await??;
-            let mut buf = String::new();
-            timeout(Duration::from_secs(3), connection.read_to_string(&mut buf)).await??;
-            let prompt = PromptPassword::new(format!("Please enter the PIN for {buf}:"))?;
+            let connection = timeout(Duration::from_secs(3), UnixStream::connect(socket)).await??;
+            let (reader, mut writer) = connection.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            let private_key_uri = timeout(Duration::from_secs(3), lines.next_line())
+                .await??
+                .context("Server closed the connection before sending the PKCS#11 URI")?;
+            let prompt =
+                PromptPassword::new(format!("Please enter the PIN for {private_key_uri}:"))?;
             let password = prompt.prompt()?;
-            connection.write_all(&password.map(|p| p.to_vec())).await?;
+            writer.write_all(&password.map(|p| p.to_vec())).await?;
+            writer.write_all(b"\n").await?;
+            let result = timeout(Duration::from_secs(30), lines.next_line())
+                .await??
+                .context("Server closed the connection before sending the PIN validation result")?;
+            println!("{result}");
         }
         cli::Command::Config {
             credentials_directory,

@@ -124,6 +124,9 @@ features = ["v7", "serde"]
 workspace = true
 features = ["std", "derive"]
 
+[dependencies.zeroize]
+workspace = true
+features = ["serde"]
 
 [dev-dependencies]
 anyhow.workspace = true

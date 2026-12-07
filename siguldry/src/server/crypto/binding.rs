@@ -211,6 +211,44 @@ fn binding_decrypt(binding: Pkcs11Binding, data: Vec<u8>) -> anyhow::Result<Vec<
     Ok(output.stdout)
 }
 
+/// Validate secrets can be unbound with the provided PINs.
+///
+/// If no bindings have a PIN, this is a no-op. It calls [`binding_decrypt`] so it spawns a blocking
+/// process.
+pub(crate) fn validate_binding_pins(bindings: &[Pkcs11Binding]) -> anyhow::Result<()> {
+    for binding in bindings.iter().filter(|b| b.can_unbind()) {
+        let mut challenge = [0_u8; 32];
+        openssl::rand::rand_bytes(&mut challenge)?;
+        let challenge = openssl::base64::encode_block(&challenge);
+        let bound = BoundSecret::bind(std::slice::from_ref(binding), challenge.as_bytes())
+            .context("Failed to encrypt binding challenge")?;
+        let [BoundSecret::Pkcs11WithCMS { secret, .. }] = bound.as_slice() else {
+            panic!("Programmer error: only one binding should be checked at a time");
+        };
+
+        match binding_decrypt(binding.clone(), secret.as_bytes().to_vec()) {
+            Ok(decrypted) => {
+                // This probably shouldn't happen
+                if challenge.as_bytes() != decrypted {
+                    return Err(anyhow::anyhow!(
+                        "Secret bound with {:?} failed to round-trip, report this as a bug",
+                        binding.certificate
+                    ));
+                }
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!(
+                    "Failed to unbind secret encrypted with {:?} and the provided PIN: {}",
+                    binding.certificate,
+                    error
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Decrypt a key password to enable access to the key itself.
 pub async fn decrypt_key_password(
     bindings: &[Pkcs11Binding],
@@ -680,6 +718,80 @@ mod tests {
         let blob = encrypt_key_password(&[], user_password.clone(), key_password.clone())?;
         let roundtrip_key_password = decrypt_key_password(&[], user_password, &blob).await?;
         assert_eq!(key_password, roundtrip_key_password);
+        Ok(())
+    }
+
+    #[test]
+    fn validate_binding_pin_correct() -> Result<()> {
+        let hsm = setup_hsm()?;
+        validate_binding_pins(&hsm.bindings)
+    }
+
+    #[test]
+    fn validate_binding_pin_incorrect() -> Result<()> {
+        let hsm = setup_hsm()?;
+        let mut binding = hsm.bindings.first().unwrap().clone();
+        binding.pin = Some(Password::from("not-the-pin"));
+        let error = validate_binding_pins(&[binding]).unwrap_err();
+        assert!(
+            error.to_string().contains("Failed to unbind secret"),
+            "unexpected error: {error:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_binding_pin_missing_module() -> Result<()> {
+        let hsm = setup_hsm()?;
+        // SAFETY: tests must run under nextest, which uses a process per test.
+        unsafe { std::env::set_var("PKCS11_PROVIDER_MODULE", "/does/not/exist.so") };
+        let error = validate_binding_pins(hsm.bindings.get(..1).unwrap()).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Could not open file or uri for loading private key"),
+            "unexpected error: {error:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_binding_pin_missing_certificate() -> Result<()> {
+        let hsm = setup_hsm()?;
+        let mut binding = hsm.bindings.first().unwrap().clone();
+        binding.certificate = hsm.directory.path().join("missing.pem");
+        let error = validate_binding_pins(&[binding]).unwrap_err();
+        assert!(
+            error.to_string().contains("Failed to encrypt"),
+            "unexpected error: {error:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_binding_pin_no_matching_token() -> Result<()> {
+        let hsm = setup_hsm()?;
+        let mut binding = hsm.bindings.first().unwrap().clone();
+        binding.private_key =
+            Some("pkcs11:token=some-other-token;object=binding-key;type=private".to_string());
+        let error = validate_binding_pins(&[binding]).unwrap_err();
+        assert!(
+            error.to_string().contains("Failed to unbind secret"),
+            "unexpected error: {error:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_binding_pin_mismatched_certificate() -> Result<()> {
+        let hsm = setup_hsm()?;
+        let mut binding = hsm.bindings.first().unwrap().clone();
+        binding.certificate = hsm.bindings.get(1).unwrap().certificate.clone();
+        let error = validate_binding_pins(&[binding]).unwrap_err();
+        assert!(
+            error.to_string().contains("Error decrypting CMS structure"),
+            "unexpected error: {error:?}"
+        );
         Ok(())
     }
 }

@@ -30,10 +30,6 @@ impl IpcClient {
     }
 
     /// Send a request to the IPC server.
-    ///
-    /// The bytes argument exists just because Sequioa doesn't support signing from a digest
-    /// (easily, anyway). Don't use it for anything else, and delete it if signing via PKCS#11
-    /// for OpenPGP is good enough.
     #[instrument(skip_all, level = Level::DEBUG)]
     pub async fn request<R: ?Sized + serde::Serialize>(
         &mut self,
