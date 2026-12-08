@@ -12,8 +12,9 @@
 
 use std::{
     fs::File,
-    io,
+    io::{self, Read},
     os::{fd::AsFd, linux::fs::MetadataExt, unix::fs::PermissionsExt},
+    process::Stdio,
     time::Duration,
 };
 
@@ -413,51 +414,139 @@ async fn sign_attached_with_filetype(
                 ),
             };
         })?;
-    let sigul_input = temp_dir.path().join("unsigned_file");
-    let sigul_output = temp_dir.path().join("signed_file");
+    let signed_output = temp_dir.path().join("signed_file");
 
     let span = tracing::Span::current();
     let sigul_input = tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
-        let mut sigul_input_file = std::fs::File::options().create(true).write(true).truncate(true).open(&sigul_input).inspect_err(|error| {
-            tracing::error!(?error, path=?sigul_input, "Failed to open the temporary file used for sigul input");
-        })?;
-        let input_bytes = std::io::copy(&mut pesign_files.unsigned_input, &mut sigul_input_file).inspect_err(|error| {
-            tracing::error!(?error, path=?sigul_input, "Failed to copy the input file to a temporary file for sigul input");
-        })?;
-        tracing::info!(input_bytes, "Forwarding PE file to Sigul for signing");
+        let mut buf = Vec::with_capacity(pesign_files.unsigned_input.metadata()?.len().try_into()?);
+        let input_bytes = pesign_files
+            .unsigned_input
+            .read_to_end(&mut buf)
+            .inspect_err(|error| {
+                tracing::error!(
+                    ?error,
+                    "Failed to read the input file from the passed filed descriptor for signing"
+                );
+            })?;
+        tracing::info!(
+            input_bytes,
+            "Received PE file from pesign-client for signing"
+        );
 
-        Ok::<_, anyhow::Error>(sigul_input)
-    }).await??;
+        Ok::<_, anyhow::Error>(buf)
+    })
+    .await??;
 
     loop {
         let request = tokio::time::timeout(
             Duration::from_secs(context.config.sigul_request_timeout_secs.get()),
             async {
-                let input_stream =
-                    tokio::fs::File::open(&sigul_input).await.with_context(|| {
-                        format!("failed to read input file '{}'", sigul_input.display())
-                    })?;
-                let output_stream = tokio::fs::OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .create(true)
-                    .open(&sigul_output)
-                    .await
-                    .with_context(|| {
-                        format!("failed to open output file '{}'", sigul_output.display())
-                    })?;
+                if let Some(sign_command) = context.config.sign_command.as_ref() {
+                    // Each invocation of the command should have a clean slate
+                    let command_dir = tempfile::Builder::new().tempdir_in(temp_dir.path())?;
+                    let command_unsigned_input = command_dir.path().join("unsigned_file");
+                    let command_signed_output = command_dir.path().join("signed_file");
+                    let mut unsigned_file = tokio::fs::OpenOptions::new()
+                        .write(true)
+                        .truncate(true)
+                        .create(true)
+                        .open(&command_unsigned_input)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "failed to open temporary file '{}'",
+                                signed_output.display()
+                            )
+                        })?;
+                    unsigned_file
+                        .write_all(&sigul_input)
+                        .await
+                        .context("Failed to write unsigned input to temporary file")?;
+                    unsigned_file.flush().await?;
+                    drop(unsigned_file);
 
-                context
-                    .sigul_client
-                    .sign_pe(
-                        input_stream,
-                        output_stream,
-                        key.passphrase_path.as_path().try_into()?,
-                        key.key_name.clone(),
-                        key.certificate_name.clone(),
-                    )
-                    .await
+                    let mut command = tokio::process::Command::new(&sign_command.command);
+                    command
+                        .kill_on_drop(true)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .current_dir(command_dir.path())
+                        .env("PESIGN_TOKEN_NAME", &key.pesign_token_name)
+                        .env("PESIGN_CERTIFICATE_NAME", &key.pesign_certificate_name)
+                        .env("KEY_NAME", &key.key_name)
+                        .env("CERTIFICATE_NAME", &key.certificate_name)
+                        .env("PASSPHRASE_PATH", &key.passphrase_path)
+                        .args(&sign_command.arguments);
+
+                    let output = command.output().await.with_context(|| {
+                        format!("Failed to spawn command {:?}", sign_command.command)
+                    })?;
+                    let stderr = String::from_utf8_lossy(&output.stderr);
+                    stderr
+                        .lines()
+                        .map(|l| tracing::warn!("Sign command stderr: {l}"))
+                        .for_each(drop);
+                    if output.status.success() {
+                        if !command_signed_output.is_file() {
+                            Err(anyhow!(
+                                "Sign command indicated success, but did not produce a signed file"
+                            ))
+                        } else {
+                            tokio::fs::rename(command_signed_output, &signed_output)
+                                .await
+                                .context("Failed to move signed output")?;
+                            Ok(())
+                        }
+                    } else {
+                        let exit_code = output.status.code();
+                        tracing::warn!(
+                            %key.pesign_token_name,
+                            %key.pesign_certificate_name,
+                            %key.key_name,
+                            %key.certificate_name,
+                            ?exit_code,
+                            "Sign command failed"
+                        );
+                        Err(anyhow!("Sign command failed with exit code {exit_code:?}"))
+                    }
+                } else {
+                    #[cfg(feature = "sigul-client")]
+                    {
+                        use std::io::Cursor;
+
+                        let input_stream = Cursor::new(sigul_input.as_slice());
+                        let output_stream = tokio::fs::OpenOptions::new()
+                            .write(true)
+                            .truncate(true)
+                            .create(true)
+                            .open(&signed_output)
+                            .await
+                            .with_context(|| {
+                                format!("failed to open output file '{}'", signed_output.display())
+                            })?;
+
+                        context
+                            .sigul_client
+                            .sign_pe(
+                                input_stream,
+                                output_stream,
+                                key.passphrase_path.as_path().try_into()?,
+                                key.key_name.clone(),
+                                key.certificate_name.clone(),
+                            )
+                            .await?;
+
+                        Ok(())
+                    }
+                    #[cfg(not(feature = "sigul-client"))]
+                    {
+                        Err(anyhow!(
+                            "Sigul signing requires building with the 'sigul-client' feature"
+                        ))
+                    }
+                }
             },
         )
         .await;
@@ -467,11 +556,11 @@ async fn sign_attached_with_filetype(
                 break;
             }
             Ok(Err(error)) => {
-                tracing::error!(%error, "signing failed; retrying sigul request in 2 seconds");
+                tracing::error!(%error, "signing failed; retrying signing request in 2 seconds");
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             Err(_error) => {
-                tracing::warn!("Sigul signing request timed out; retrying...");
+                tracing::warn!("Signing request timed out; retrying...");
             }
         }
     }
@@ -482,7 +571,7 @@ async fn sign_attached_with_filetype(
         command
             .arg("--cert")
             .arg(signing_cert)
-            .arg(&sigul_output)
+            .arg(&signed_output)
             .kill_on_drop(true);
         let result = tokio::time::timeout(Duration::from_secs(5), command.output()).await;
         match result {
@@ -512,11 +601,11 @@ async fn sign_attached_with_filetype(
     let span = tracing::Span::current();
     tokio::task::spawn_blocking(move || {
         let _enter = span.enter();
-        let mut sigul_output_file = std::fs::File::options().create(false).read(true).open(&sigul_output).inspect_err(|error| {
-            tracing::error!(?error, path=?sigul_output, "Failed to open the temporary file used for sigul output");
+        let mut sigul_output_file = std::fs::File::options().create(false).read(true).open(&signed_output).inspect_err(|error| {
+            tracing::error!(?error, path=?signed_output, "Failed to open the signed output file");
         })?;
         let output_bytes = std::io::copy(&mut sigul_output_file, &mut pesign_files.signed_output).inspect_err(|error| {
-            tracing::error!(?error, path=?sigul_input, "Failed to copy the sigul output file to the pesign input");
+            tracing::error!(?error, path=?sigul_input, "Failed to copy the signed output file to the pesign input");
         })?;
         tracing::info!(output_bytes, "Signing request completed");
         Ok::<_, anyhow::Error>(())

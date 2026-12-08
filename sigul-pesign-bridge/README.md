@@ -14,9 +14,9 @@
 
 # sigul-pesign-bridge
 
-Drop-in replacement for pesign's daemon that bridges pesign-client requests to a Sigul server.
+Drop-in replacement for pesign's daemon that bridges pesign-client requests to a signing server.
 
-The service provides a Unix socket at, by default, `/run/pesign/socket`. `pesign-client` can be used to connect to this socket and request signatures for PE applications. Unlike `pesign`, this implementation forwards the request to a [sigul](https://pagure.io/sigul) signing server.
+The service provides a Unix socket at, by default, `/run/pesign/socket`. `pesign-client` can be used to connect to this socket and request signatures for PE applications. There are two ways requests can be handled. If the application has been compiled with the `sigul-client` feature flag, it can forward requests to a [sigul](https://pagure.io/sigul) signing server. Otherwise, you must define a signing command to run in the application configuration.
 
 ## Configuration
 
@@ -50,6 +50,9 @@ total_request_timeout_secs = 600
 sigul_request_timeout_secs = 60
 
 # Configuration to connect to the Sigul server.
+#
+# If the application was configured without the 'sigul-client' feature flag, this section
+# is not necessary.
 [sigul]
 # The hostname of the Sigul bridge; this is used to verify the bridge's
 # TLS certificate.
@@ -89,6 +92,48 @@ client_certificate = "sigul.client.certificate.pem"
 # server certificates.
 ca_certificate = "sigul.ca_certificate.pem"
 
+# Rather than using Sigul as the signing backend, run this command to produce a signature.
+#
+# This setting is optional if using the Sigul backend.
+#
+# # Command Interface
+#
+# The command interface is not particularly flexible, so it is likely you will want to use
+# a shell script to wrap your actually signing tool.
+#
+# The command's current working directory contains a single file, "unsigned_file" which it must
+# sign. It's acceptable for the command to modify "unsigned_file" if necessary (e.g. sign
+# in-place).
+#
+# The command must create a file called "signed_file" which contains the signed version of
+# "unsigned_file".
+#
+# The command is free to create any additional files within its working directory that it needs
+# and it does not need to perform any clean-up itself.
+#
+# ## Environment Variables
+#
+# Environment variables set for the service process are passed through to the command. Additionally,
+# the following environment variables are set, which map to the values of the [`Key`] configuration:
+#
+# - `PESIGN_TOKEN_NAME`: the token name passed from the pesign-client to the service
+# - `PESIGN_CERTIFICATE_NAME`: the certificate name passed from the pesign-client to the service
+# - `KEY_NAME`: The name of the key in your signing service
+# - `CERTIFICATE_NAME`: The name of the certificate in your signing service
+# - `PASSPHRASE_PATH`: Path to a systemd credential you may use to store the secret needed to access
+#   the signing key. Depending on your tooling, this may not be necessary and can be set to anything
+#   in the [`Key`]'s configuration.
+#
+# Environment variables are passed through from the service process. The stderr of the command is
+# logged at WARN level, as is a non-zero exit code. The command must exit 0 to be considered
+# successful.
+[sign_command]
+command = "/usr/bin/my-sign-command"
+arguments = [
+    "additional",
+    "command",
+    "arguments"
+]
 
 # A list of signing keys available for use.
 #

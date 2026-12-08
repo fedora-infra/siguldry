@@ -11,7 +11,7 @@
 use std::{
     io::Write,
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Output, Stdio},
     sync::{Mutex, Once},
     thread,
@@ -24,6 +24,7 @@ use rustix::{
     fs::Mode,
     process::{Pid, kill_process},
 };
+use sigul_pesign_bridge::config::{Config, Key, SignCommand};
 use tempfile::NamedTempFile;
 
 static UMASK: Once = Once::new();
@@ -179,7 +180,7 @@ fn signing_times_out() -> Result<()> {
     );
     assert!(service_output.status.success());
     let service_logs = String::from_utf8_lossy(&service_output.stderr);
-    assert!(service_logs.contains("Sigul signing request timed out; retrying..."));
+    assert!(service_logs.contains("Signing request timed out; retrying..."));
 
     Ok(())
 }
@@ -245,7 +246,7 @@ fn signing_hangs_up() -> Result<()> {
     );
     assert!(service_output.status.success());
     let service_logs = String::from_utf8_lossy(&service_output.stderr);
-    assert!(service_logs.contains("signing failed; retrying sigul request in 2 seconds"));
+    assert!(service_logs.contains("signing failed; retrying signing request in 2 seconds"));
 
     Ok(())
 }
@@ -352,6 +353,497 @@ fn kill() -> Result<()> {
             "Client queried for the server version of command Kill, which is not supported"
         )
     );
+
+    Ok(())
+}
+
+#[derive(Debug)]
+struct SigningKey {
+    pub private_key: PathBuf,
+    pub certificate: PathBuf,
+}
+
+fn generate_signing_keys(output_dir: &Path) -> anyhow::Result<SigningKey> {
+    let private_key = output_dir.join("key.pem");
+    let certificate = output_dir.join("certificate.pem");
+    let certificate_output = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=sigul-pesign-bridge test/",
+            "-keyout",
+        ])
+        .arg(&private_key)
+        .arg("-out")
+        .arg(&certificate)
+        .output()?;
+    assert!(
+        certificate_output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&certificate_output.stderr)
+    );
+
+    Ok(SigningKey {
+        private_key,
+        certificate,
+    })
+}
+
+#[test]
+fn sign_command_signs_attached() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let signing_key = generate_signing_keys(output_dir.path())?;
+    let config = Config {
+        total_request_timeout_secs: 10.try_into()?,
+        sigul_request_timeout_secs: 3.try_into()?,
+        sign_command: Some(SignCommand {
+            command: "sbsign".into(),
+            arguments: vec![
+                "--key".to_string(),
+                signing_key.private_key.to_str().unwrap().to_string(),
+                "--cert".to_string(),
+                signing_key.certificate.to_str().unwrap().to_string(),
+                "--output".to_string(),
+                "signed_file".to_string(),
+                "unsigned_file".to_string(),
+            ],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            certificate_file: Some(signing_key.certificate.clone()),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(client_output.status.success());
+    assert!(service_output.status.success());
+    let verification = Command::new("sbverify")
+        .arg("--cert")
+        .arg(signing_key.certificate)
+        .arg(output_dir.path().join("signed.efi"))
+        .output()?;
+    assert!(
+        verification.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verification.stderr)
+    );
+    let service_logs = String::from_utf8_lossy(&service_output.stderr);
+    assert!(service_logs.contains("PE file signature validated"));
+
+    Ok(())
+}
+
+#[test]
+fn sign_command_receives_environment_and_arguments() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let config = Config {
+        total_request_timeout_secs: 10.try_into()?,
+        sigul_request_timeout_secs: 3.try_into()?,
+        sign_command: Some(SignCommand {
+            command: "/bin/bash".into(),
+            arguments: vec![
+                "-c".to_string(),
+                r#"
+                set -e
+                values=(
+                    "$PESIGN_TOKEN_NAME"
+                    "$PESIGN_CERTIFICATE_NAME"
+                    "$KEY_NAME"
+                    "$CERTIFICATE_NAME"
+                    "$PASSPHRASE_PATH"
+                    "$SIGUL_PESIGN_BRIDGE_LOG"
+                    "$1"
+                )
+                printf '%s\n' "${values[@]}" > signed_file
+            "#
+                .to_string(),
+                "sign-command-test".to_string(),
+                "argument with spaces and $variables aren't expanded".to_string(),
+            ],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(client_output.status.success());
+    assert!(service_output.status.success());
+    let passphrase_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../")
+        .canonicalize()?
+        .join("devel/creds")
+        .join(&key.passphrase_path);
+    assert_eq!(
+        std::fs::read_to_string(output_dir.path().join("signed.efi"))?,
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            key.pesign_token_name,
+            key.pesign_certificate_name,
+            key.key_name,
+            key.certificate_name,
+            passphrase_path.display(),
+            "trace",
+            "argument with spaces and $variables aren't expanded",
+        )
+    );
+
+    Ok(())
+}
+
+#[test]
+fn sign_command_nonzero_exit_fails() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let config = Config {
+        total_request_timeout_secs: 2.try_into()?,
+        sigul_request_timeout_secs: 1.try_into()?,
+        sign_command: Some(SignCommand {
+            command: "/bin/bash".into(),
+            arguments: vec![
+                "-c".to_string(),
+                "set -e; cp unsigned_file signed_file; echo 'signing command error' >&2; exit 42"
+                    .to_string(),
+            ],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(!client_output.status.success());
+    assert_eq!(
+        "pesign-client: signing failed: \"\"\n",
+        String::from_utf8_lossy(&client_output.stderr)
+    );
+    assert!(service_output.status.success());
+    let service_logs = String::from_utf8_lossy(&service_output.stderr);
+    assert!(service_logs.contains("Sign command failed with exit code Some(42)"));
+    assert!(service_logs.contains("Sign command stderr: signing command error"));
+
+    Ok(())
+}
+
+#[test]
+fn sign_command_without_signed_file_fails() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let config = Config {
+        total_request_timeout_secs: 2.try_into()?,
+        sigul_request_timeout_secs: 1.try_into()?,
+        sign_command: Some(SignCommand {
+            command: "/bin/bash".into(),
+            arguments: vec!["-c".to_string(), "exit 0".to_string()],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(!client_output.status.success());
+    assert_eq!(
+        "pesign-client: signing failed: \"\"\n",
+        String::from_utf8_lossy(&client_output.stderr)
+    );
+    assert!(service_output.status.success());
+    let service_logs = String::from_utf8_lossy(&service_output.stderr);
+    assert!(
+        service_logs.contains("Sign command indicated success, but did not produce a signed file"),
+        "{service_logs}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn sign_command_spawn_failure() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let config = Config {
+        total_request_timeout_secs: 2.try_into()?,
+        sigul_request_timeout_secs: 1.try_into()?,
+        sign_command: Some(SignCommand {
+            command: output_dir.path().join("missing-command-to-sign-stuff"),
+            arguments: vec![],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(!client_output.status.success());
+    assert_eq!(
+        "pesign-client: signing failed: \"\"\n",
+        String::from_utf8_lossy(&client_output.stderr)
+    );
+    assert!(service_output.status.success());
+    let service_logs = String::from_utf8_lossy(&service_output.stderr);
+    assert!(service_logs.contains("Failed to spawn command"));
+    assert!(service_logs.contains("missing-command"));
+
+    Ok(())
+}
+
+#[test]
+fn sign_command_times_out() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let config = Config {
+        total_request_timeout_secs: 2.try_into()?,
+        sigul_request_timeout_secs: 1.try_into()?,
+        sign_command: Some(SignCommand {
+            command: "/bin/bash".into(),
+            arguments: vec!["-c".to_string(), "exec sleep 30".to_string()],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(!client_output.status.success());
+    assert_eq!(
+        "pesign-client: signing failed: \"\"\n",
+        String::from_utf8_lossy(&client_output.stderr)
+    );
+    assert!(service_output.status.success());
+    let service_logs = String::from_utf8_lossy(&service_output.stderr);
+    assert!(service_logs.contains("Signing request timed out; retrying..."));
+
+    Ok(())
+}
+
+#[test]
+fn sign_command_retry_starts_clean() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let attempts = output_dir.path().join("attempts");
+    let config = Config {
+        total_request_timeout_secs: 10.try_into()?,
+        sigul_request_timeout_secs: 3.try_into()?,
+        sign_command: Some(SignCommand {
+            command: "/bin/bash".into(),
+            arguments: vec![
+                "-c".to_string(),
+                r#"
+                set -e
+
+                # The input file lives outside this tempdir in the test
+                # so it's a hacky way to preserve state across runs.
+                if [[ ! -f "$1" ]]; then
+                    printf '%s\n' "$PWD" > "$1"
+                    cp unsigned_file "${1}.unsigned"
+                    printf 'modified input' > unsigned_file
+                    printf 'stale output' > signed_file
+                    touch extra_file
+                    exit 1
+                fi
+
+                printf '%s\n' "$PWD" >> "$1"
+                [[ ! -e signed_file ]]
+                [[ ! -e extra_file ]]
+                cmp unsigned_file "${1}.unsigned"
+                cp unsigned_file signed_file
+            "#
+                .to_string(),
+                "sign-command-test".to_string(),
+                attempts.to_str().unwrap().to_string(),
+            ],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(client_output.status.success());
+    assert!(service_output.status.success());
+    assert_eq!(std::fs::read(&out_file)?, std::fs::read(&in_file)?);
+    let attempts = std::fs::read_to_string(attempts)?;
+    let command_dirs: Vec<_> = attempts.lines().collect();
+    assert_eq!(command_dirs.len(), 2);
+    assert_ne!(command_dirs.first(), command_dirs.last());
+    for command_dir in command_dirs {
+        assert!(!Path::new(command_dir).exists());
+    }
+
+    Ok(())
+}
+
+#[test]
+fn sign_command_invalid_signature_fails() -> Result<()> {
+    let output_dir = tempfile::tempdir()?;
+    let signing_key = generate_signing_keys(output_dir.path())?;
+    let config = Config {
+        total_request_timeout_secs: 10.try_into()?,
+        sigul_request_timeout_secs: 3.try_into()?,
+        sign_command: Some(SignCommand {
+            command: "/bin/bash".into(),
+            arguments: vec!["-c".to_string(), "cp unsigned_file signed_file".to_string()],
+        }),
+        keys: vec![Key {
+            pesign_certificate_name: "whatever pesign asked for".to_string(),
+            key_name: "External signing key".to_string(),
+            certificate_name: "External signing certificate".to_string(),
+            certificate_file: Some(signing_key.certificate),
+            ..Key::default()
+        }],
+        ..Config::default()
+    };
+    let in_file = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/x86_64-unknown-uefi/debug/sample-uefi.efi");
+    let out_file = output_dir.path().join("signed.efi");
+    let config_path = output_dir.path().join("config.toml");
+    std::fs::write(&config_path, config.to_string())?;
+
+    let key = config.keys.first().unwrap();
+    let mut client_command = Command::new("pesign-client");
+    client_command
+        .arg("--sign")
+        .arg(format!("--token={}", key.pesign_token_name))
+        .arg(format!("--certificate={}", key.pesign_certificate_name))
+        .arg(format!("--infile={}", in_file.display()))
+        .arg(format!("--outfile={}", out_file.display()));
+    let (client_output, service_output) = run_command(client_command, Some(config_path))?;
+
+    assert!(!client_output.status.success());
+    assert_eq!(
+        "pesign-client: signing failed: \"\"\n",
+        String::from_utf8_lossy(&client_output.stderr)
+    );
+    assert!(service_output.status.success());
+    let service_logs = String::from_utf8_lossy(&service_output.stderr);
+    assert!(service_logs.contains("PE file is not signed as expected!"));
 
     Ok(())
 }

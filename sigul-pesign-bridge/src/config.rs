@@ -37,7 +37,14 @@ pub struct Config {
     pub sigul_request_timeout_secs: NonZeroU64,
 
     /// Configuration to connect to the Sigul server.
+    #[cfg(feature = "sigul-client")]
     pub sigul: Siguldry,
+
+    /// Sign the PE with an external command, rather than the Sigul client.
+    ///
+    /// If this section is set, the application will be passed to an external command for signing.
+    #[serde(default)]
+    pub sign_command: Option<SignCommand>,
 
     /// A list of signing keys available for use.
     ///
@@ -58,6 +65,52 @@ pub struct Config {
     /// An example entry would be `user:kojibuilder:rwx`.
     #[serde(default)]
     pub socket_acl: Vec<String>,
+}
+
+/// Rather than using Sigul as the signing backend, run this command to produce a signature.
+///
+/// This setting is optional if using the Sigul backend.
+///
+/// # Command Interface
+///
+/// The command interface is not particularly flexible, so it is likely you will want to use
+/// a shell script to wrap your actually signing tool.
+///
+/// The command's current working directory contains a single file, "unsigned_file" which it must
+/// sign. It's acceptable for the command to modify "unsigned_file" if necessary (e.g. sign
+/// in-place).
+///
+/// The command must create a file called "signed_file" which contains the signed version of
+/// "unsigned_file".
+///
+/// The command is free to create any additional files within its working directory that it needs
+/// and it does not need to perform any clean-up itself.
+///
+/// ## Environment Variables
+///
+/// Environment variables set for the service process are passed through to the command. Additionally,
+/// the following environment variables are set, which map to the values of the [`Key`] configuration:
+///
+/// - `PESIGN_TOKEN_NAME`: the token name passed from the pesign-client to the service
+/// - `PESIGN_CERTIFICATE_NAME`: the certificate name passed from the pesign-client to the service
+/// - `KEY_NAME`: The name of the key in your signing service
+/// - `CERTIFICATE_NAME`: The name of the certificate in your signing service
+/// - `PASSPHRASE_PATH`: Path to a systemd credential you may use to store the secret needed to access
+///   the signing key. Depending on your tooling, this may not be necessary and can be set to anything
+///   in the [`Key`]'s configuration.
+///
+/// Environment variables are passed through from the service process. The stderr of the command is
+/// logged at WARN level, as is a non-zero exit code. The command must exit 0 to be considered
+/// successful.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignCommand {
+    /// The command to run.
+    ///
+    pub command: PathBuf,
+
+    /// The arguments to pass to the command.
+    pub arguments: Vec<String>,
 }
 
 /// Configuration to connect to the Sigul server.
@@ -231,36 +284,40 @@ impl Config {
                 Ok(())
             }).collect::<Result<Vec<_>, _>>()?;
 
-        if self.sigul.private_key.is_absolute() {
-            tracing::warn!(
-                private_key = self.sigul.private_key.display().to_string(),
-                "Path to private key file is absolute; consider using systemd credentials"
-            );
-        } else {
-            self.sigul.private_key = credentials_dir.join(&self.sigul.private_key);
-            if !self.sigul.private_key.exists() {
-                return Err(anyhow::anyhow!(
-                    "No private key file named '{}' found in credentials directory",
-                    self.sigul.private_key.display()
-                ));
+        #[cfg(feature = "sigul-client")]
+        {
+            if self.sigul.private_key.is_absolute() {
+                tracing::warn!(
+                    private_key = self.sigul.private_key.display().to_string(),
+                    "Path to private key file is absolute; consider using systemd credentials"
+                );
+            } else {
+                self.sigul.private_key = credentials_dir.join(&self.sigul.private_key);
+                if !self.sigul.private_key.exists() {
+                    return Err(anyhow::anyhow!(
+                        "No private key file named '{}' found in credentials directory",
+                        self.sigul.private_key.display()
+                    ));
+                }
             }
-        }
-        if !self.sigul.client_certificate.is_absolute() {
-            self.sigul.client_certificate = credentials_dir.join(&self.sigul.client_certificate);
-            if !self.sigul.client_certificate.exists() {
-                return Err(anyhow::anyhow!(
-                    "No client certificate file named '{}' found in credentials directory",
-                    self.sigul.client_certificate.display()
-                ));
+            if !self.sigul.client_certificate.is_absolute() {
+                self.sigul.client_certificate =
+                    credentials_dir.join(&self.sigul.client_certificate);
+                if !self.sigul.client_certificate.exists() {
+                    return Err(anyhow::anyhow!(
+                        "No client certificate file named '{}' found in credentials directory",
+                        self.sigul.client_certificate.display()
+                    ));
+                }
             }
-        }
-        if !self.sigul.ca_certificate.is_absolute() {
-            self.sigul.ca_certificate = credentials_dir.join(&self.sigul.ca_certificate);
-            if !self.sigul.ca_certificate.exists() {
-                return Err(anyhow::anyhow!(
-                    "No CA certificate file named '{}' found in credentials directory",
-                    self.sigul.ca_certificate.display()
-                ));
+            if !self.sigul.ca_certificate.is_absolute() {
+                self.sigul.ca_certificate = credentials_dir.join(&self.sigul.ca_certificate);
+                if !self.sigul.ca_certificate.exists() {
+                    return Err(anyhow::anyhow!(
+                        "No CA certificate file named '{}' found in credentials directory",
+                        self.sigul.ca_certificate.display()
+                    ));
+                }
             }
         }
 
@@ -275,20 +332,12 @@ impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
         self.keys
             .iter()
-            .map(|key| {
-                key.passphrase()
-                    .inspect_err(|e| tracing::error!(path=?key.passphrase_path, error=%e))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-
-        self.keys
-            .iter()
             .filter_map(|key| key.certificate_file.as_ref())
-            .map(|ca_cert| {
-                if !ca_cert.exists() {
+            .map(|certificate_file| {
+                if !certificate_file.exists() {
                     Err(anyhow::anyhow!(
-                        "The CA file '{}' does not exist",
-                        ca_cert.display()
+                        "The certificate file '{}' does not exist",
+                        certificate_file.display()
                     ))
                 } else {
                     Ok(())
@@ -329,7 +378,9 @@ impl Default for Config {
                 .expect("Don't set the default to 0"),
             sigul_request_timeout_secs: NonZeroU64::new(60).expect("Don't set the default to 0"),
             keys: vec![Key::default()],
+            #[cfg(feature = "sigul-client")]
             sigul: Siguldry::default(),
+            sign_command: None,
             socket_acl: vec![],
         }
     }
