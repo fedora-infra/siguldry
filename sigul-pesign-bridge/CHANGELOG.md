@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-10
+
+### Added
+
+- There's now an option to have the bridge call out to a local program to sign the PE rather
+  than sending it to a Sigul server. This can be done by configuring a sign_command section.
+  The support for Sigul is now behind a feature flag, but is on by default (#321)
+
+
 ## [0.10.1] - 2026-07-09
 
 ### Changed
