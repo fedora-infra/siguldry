@@ -30,7 +30,7 @@ features = ["tokio", "openssl"]
 version = "0.24.6"
 
 [dependencies.metrics-exporter-prometheus]
-version = "0.18.3"
+version = "0.19.0"
 default-features = false
 features = ["http-listener"]
 
