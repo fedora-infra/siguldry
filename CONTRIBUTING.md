@@ -20,6 +20,8 @@ test suite. This is expected to run on Fedora or RHEL, although it should work e
 ```bash
 dnf install -y \
   clang \
+  gnupg-pkcs11-scd \
+  ima-evm-utils \
   kryoptic \
   nss-tools \
   opensc \
@@ -29,6 +31,8 @@ dnf install -y \
   pkcs11-provider \
   pkg-config \
   python3-devel \
+  rpm-build \
+  rpm-sign \
   sbsigntools \
   sequoia-sq \
   sqlite-devel
@@ -56,7 +60,7 @@ may work with a single test thread, this is not recommended or checked regularly
 
 ```bash
 cargo install --locked cargo-nextest
-cargo nextest run
+cargo nextest run --features siguldry-fedora-autopen/_private-feature-stub-koji
 ```
 
 ## Licensing

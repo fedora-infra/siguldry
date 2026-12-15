@@ -26,7 +26,7 @@ class MissingSignaturesError(Exception):
         self.sigkey = sigkey
         self.missing = missing
         super().__init__(
-            f"Build {build_id} has {len(missing)} RPM(s) missing signature from key '{sigkey}'"
+            f"Build {build_id} has {len(missing)} RPM(s) missing sigkey '{sigkey}'"
         )
 
 
@@ -54,7 +54,7 @@ class Rpm:
     url: str
     # The SHA256 as a hex string of the unsigned RPM.
     sha256sum: str
-    # The key IDs for which a signature already exists in Koji.
+    # The signature header labels already present in Koji.
     # In most cases this will be empty, but if we get interrupted partway
     # through signing a build, we can use this to skip over ones we've already
     # signed.
@@ -334,7 +334,7 @@ class Client:
 
         Args:
             rpm_id: The Koji RPM ID
-            expected_sigkey: The hex string ID of the key that's expected to to have signed the RPM.
+            expected_sigkey: The sorted short key IDs joined with hyphens.
             signed_package: Path to the signed package.
         """
         # Probably should replace this with real bindings to librpm
@@ -342,16 +342,19 @@ class Client:
         # and it utterly fails to handle Python Path objects, which it treats as file objects. Duck
         # typing.
         sighdr = koji.rip_rpm_sighdr(str(signed_package))
-        sigkey = koji.get_sighdr_key(sighdr)
-        if sigkey != expected_sigkey:
+        # Koji's parser only sees the legacy signature, not the full set of keys.
+        key_id = koji.get_sighdr_key(sighdr)
+        if key_id not in expected_sigkey.split("-"):
             raise ValueError(
-                f"Expected signature with keyid '{expected_sigkey}', but got '{sigkey}'"
+                f"Expected a signing key from '{expected_sigkey}', but got '{key_id}'"
             )
 
         if self.readonly:
             return
 
-        self.client.addRPMSig(rpm_id, base64.b64encode(sighdr).decode(encoding="utf-8"))
+        self.client.addRPMSig(
+            rpm_id, base64.b64encode(sighdr).decode(encoding="utf-8"), expected_sigkey
+        )
 
     def write_signed_rpm(self, rpm_id: int, sigkey: str):
         if self.readonly is False:

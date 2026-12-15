@@ -3,6 +3,8 @@
 
 //! Utilities to work with Koji for RPM signing.
 
+#[cfg(any(test, feature = "_private-feature-stub-koji"))]
+use std::sync::Arc;
 use std::{
     collections::HashMap,
     ffi::CStr,
@@ -15,6 +17,8 @@ use pyo3::{
     Bound, FromPyObject, Py, Python,
     types::{PyAny, PyAnyMethods, PyIterator, PyModule, PyTracebackMethods},
 };
+#[cfg(any(test, feature = "_private-feature-stub-koji"))]
+use tokio::sync::Mutex;
 use tokio::sync::{mpsc, oneshot};
 use tracing::instrument;
 
@@ -67,7 +71,7 @@ pub trait KojiOps: Clone + Send + Sync + 'static {
 }
 
 /// An RPM that is part of a build.
-#[derive(Debug, Clone, Default, FromPyObject)]
+#[derive(Debug, Clone, Default, FromPyObject, serde::Serialize, serde::Deserialize)]
 pub struct Rpm {
     pub id: i64,
     pub draft: bool,
@@ -95,7 +99,7 @@ impl Rpm {
     }
 }
 
-#[derive(Debug, Clone, Default, FromPyObject)]
+#[derive(Debug, Clone, Default, FromPyObject, serde::Serialize, serde::Deserialize)]
 pub struct TagEvent {
     pub create_event: i64,
     pub creator_name: String,
@@ -106,7 +110,7 @@ pub struct TagEvent {
 ///
 /// A single build can have many RPMs, and we have to sign all of them before moving the build
 /// from one tag to another.
-#[derive(Debug, Clone, Default, FromPyObject)]
+#[derive(Debug, Clone, Default, FromPyObject, serde::Serialize, serde::Deserialize)]
 pub struct Build {
     pub id: i64,
     pub tag_history: Vec<TagEvent>,
@@ -119,6 +123,84 @@ impl Build {
             .iter()
             .max_by_key(|e| e.create_event)
             .cloned()
+    }
+}
+
+/// Test backend shared by the unit and integration tests.
+#[cfg(any(test, feature = "_private-feature-stub-koji"))]
+#[derive(Clone, Default)]
+pub struct StubKoji {
+    build: Build,
+    pub output_dir: Option<PathBuf>,
+    pub signatures: Arc<Mutex<Vec<(i64, String)>>>,
+    #[allow(clippy::type_complexity)]
+    pub builds_moved: Arc<Mutex<Vec<(i64, String, String, String)>>>,
+}
+
+#[cfg(any(test, feature = "_private-feature-stub-koji"))]
+impl StubKoji {
+    pub fn new(build: Build) -> Self {
+        Self {
+            build,
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(any(test, feature = "_private-feature-stub-koji"))]
+impl KojiOps for StubKoji {
+    async fn build_info(&self, build_id: i64) -> anyhow::Result<Build> {
+        anyhow::ensure!(self.build.id == build_id, "Unknown stub build {build_id}");
+        Ok(self.build.clone())
+    }
+
+    async fn rpms_to_sign_in_tag(
+        &self,
+        _tag: &str,
+        _sigkey: &str,
+    ) -> anyhow::Result<Option<RpmChunk>> {
+        Ok(None)
+    }
+
+    async fn add_signature(
+        &self,
+        rpm_id: i64,
+        expected_sigkey: String,
+        signed_package: PathBuf,
+    ) -> anyhow::Result<()> {
+        if let Some(dir) = &self.output_dir {
+            tokio::fs::copy(signed_package, dir.join(format!("{rpm_id}.rpm")))
+                .await
+                .context("Failed to save signed RPM in the Koji stub")?;
+        }
+        self.signatures.lock().await.push((rpm_id, expected_sigkey));
+        Ok(())
+    }
+
+    async fn write_signed_rpm(&self, rpm_id: i64, _sigkey: String) -> anyhow::Result<()> {
+        if !self.build.rpms.iter().any(|rpm| rpm.id == rpm_id) {
+            Err(anyhow::anyhow!("Unknown rpm_id {rpm_id}"))
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn move_build(
+        &self,
+        build_id: i64,
+        expected_sigkey: String,
+        tag_from: String,
+        tag_to: String,
+    ) -> anyhow::Result<i64> {
+        if build_id != self.build.id {
+            return Err(anyhow::anyhow!("Unknown build id {build_id}"));
+        }
+
+        self.builds_moved
+            .lock()
+            .await
+            .push((build_id, expected_sigkey, tag_from, tag_to));
+        Ok(1)
     }
 }
 

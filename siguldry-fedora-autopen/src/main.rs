@@ -185,7 +185,22 @@ async fn main() -> anyhow::Result<()> {
     let pgp_home = Arc::new(pgp_home);
     let config = Arc::new(config);
 
-    let koji_actor = koji::KojiActor::new(config.koji.clone())?;
+    #[cfg(feature = "_private-feature-stub-koji")]
+    if let Some(stub) = &config.koji.stub {
+        let cli::Command::Process { file } = opts.command else {
+            return Err(anyhow::anyhow!(
+                "The Koji stub is for testing with 'process' only"
+            ));
+        };
+
+        tracing::error!("Using the Koji stub config instead of contacting Koji");
+        let mut koji = koji::StubKoji::new(stub.build.clone());
+        koji.output_dir = Some(stub.output_dir.clone());
+        let http_client = reqwest::Client::builder().build()?;
+
+        return process_message(config, pgp_home, signing_keys, http_client, koji, file).await;
+    }
+
     let koji_url = reqwest::Url::parse(&config.koji.url)?;
     let koji_host = koji_url.host_str().unwrap().to_string();
 
@@ -213,7 +228,7 @@ async fn main() -> anyhow::Result<()> {
         .user_agent(USER_AGENT)
         .retry(retry_policy)
         .build()?;
-
+    let koji_actor = koji::KojiActor::new(config.koji.clone())?;
     let result = match opts.command {
         cli::Command::Run => {
             run(
@@ -227,7 +242,15 @@ async fn main() -> anyhow::Result<()> {
             .await
         }
         cli::Command::Process { file } => {
-            process_message(config, pgp_home, signing_keys, file).await
+            process_message(
+                config,
+                pgp_home,
+                signing_keys,
+                http_client,
+                koji_actor.handle(),
+                file,
+            )
+            .await
         }
     };
     koji_actor.shutdown()?;
@@ -235,14 +258,10 @@ async fn main() -> anyhow::Result<()> {
     result
 }
 
-async fn run<K: koji::KojiOps>(
-    config: Arc<config::Config>,
-    pgp_home: Arc<PgpConfig>,
-    signing_keys: Arc<HashMap<String, Key>>,
-    http_client: reqwest::Client,
-    koji: K,
-    halt_token: CancellationToken,
-) -> anyhow::Result<()> {
+fn signing_limits(
+    config: &config::Config,
+    pgp_home: &PgpConfig,
+) -> (Arc<Semaphore>, Option<Arc<Semaphore>>) {
     let max_concurrency = config.siguldry.concurrency.get();
     let consumed_by_gpg = pgp_home.gpg_homedirs.len();
     let concurrency = max_concurrency.saturating_sub(consumed_by_gpg);
@@ -257,7 +276,18 @@ async fn run<K: koji::KojiOps>(
         .storage_limit_mb
         .map(Semaphore::new)
         .map(Arc::new);
+    (concurrency, storage_limit)
+}
 
+async fn run<K: koji::KojiOps>(
+    config: Arc<config::Config>,
+    pgp_home: Arc<PgpConfig>,
+    signing_keys: Arc<HashMap<String, Key>>,
+    http_client: reqwest::Client,
+    koji: K,
+    halt_token: CancellationToken,
+) -> anyhow::Result<()> {
+    let (concurrency, storage_limit) = signing_limits(&config, &pgp_home);
     let sign_context = SignContext::new(
         Arc::clone(&config),
         Arc::clone(&concurrency),
@@ -302,10 +332,12 @@ async fn run<K: koji::KojiOps>(
 }
 
 // Process a JSON-formatted AMQP-like message
-async fn process_message(
+async fn process_message<K: koji::KojiOps>(
     config: Arc<config::Config>,
     pgp_home: Arc<PgpConfig>,
     signing_keys: Arc<HashMap<String, Key>>,
+    http_client: reqwest::Client,
+    koji: K,
     file: PathBuf,
 ) -> anyhow::Result<()> {
     use tokio::io::AsyncReadExt;
@@ -334,7 +366,25 @@ async fn process_message(
     let topic = message.topic.as_str();
     tracing::info!(topic, "Processing single message from file");
 
-    if topic.ends_with(".pungi.compose.ostree") {
+    if topic.ends_with(".buildsys.tag") {
+        let event: rpmsign::BuildsysTag = serde_json::from_value(message.body)
+            .context("Message body is not a valid Koji tag payload")?;
+        let (concurrency, storage_limit) = signing_limits(&config, &pgp_home);
+        let timeout = config.rpm.timeout;
+        let signer = rpmsign::KojiSigner::new(
+            config,
+            concurrency,
+            storage_limit,
+            pgp_home,
+            signing_keys,
+            http_client,
+            koji,
+        );
+        tokio::time::timeout(timeout, signer.sign(event))
+            .await
+            .context("Timed out signing RPMs")?
+            .with_context(|| format!("Failed to sign RPMs for topic {topic}"))
+    } else if topic.ends_with(".pungi.compose.ostree") {
         let event: ostree::OstreeCompose = serde_json::from_value(message.body)
             .context("Message body is not a valid OSTree compose payload")?;
         let signer =
@@ -397,34 +447,43 @@ async fn signing_keys(config: &config::Config) -> anyhow::Result<HashMap<String,
 
     // Check RPM signing keys
     for tag in config.koji.tags.iter() {
-        if let Some(key) = keys.get(&tag.siguldry_key) {
-            if let Some(cert) = key
+        if tag.openpgp_keys.is_empty() {
+            return Err(anyhow::anyhow!(
+                "Tag {} must have at least one OpenPGP signing key",
+                tag.from
+            ));
+        }
+
+        for signing_key in &tag.openpgp_keys {
+            let Some(key) = keys.get(&signing_key.siguldry_key) else {
+                tracing::error!(
+                    tag.from,
+                    tag.to,
+                    signing_key.siguldry_key,
+                    "The key referenced cannot be found in Siguldry (does this user have access?)"
+                );
+                missing_keys.push(signing_key.siguldry_key.clone());
+                continue;
+            };
+            let Some(cert) = key
                 .certificates
                 .iter()
-                .find(|c| c.name == tag.siguldry_openpgp_cert)
-            {
-                if !matches!(cert.certificate_type, CertificateType::Pgp) {
-                    tracing::error!(key.name, cert.name, ?cert.certificate_type, "The certificate referenced by 'siguldry_openpgp_cert' must be an OpenPGP certificate");
-                    missing_certs.push(tag.siguldry_openpgp_cert.clone());
-                }
-            } else {
+                .find(|c| c.name == signing_key.siguldry_openpgp_cert)
+            else {
                 tracing::error!(
                     tag.from,
                     tag.to,
                     key.name,
-                    tag.siguldry_openpgp_cert,
+                    signing_key.siguldry_openpgp_cert,
                     "The key does not have a certificate with that name"
                 );
-                missing_certs.push(tag.siguldry_openpgp_cert.clone());
+                missing_certs.push(signing_key.siguldry_openpgp_cert.clone());
+                continue;
+            };
+            if !matches!(cert.certificate_type, CertificateType::Pgp) {
+                tracing::error!(key.name, cert.name, ?cert.certificate_type, "The certificate referenced by 'siguldry_openpgp_cert' must be an OpenPGP certificate");
+                missing_certs.push(signing_key.siguldry_openpgp_cert.clone());
             }
-        } else {
-            tracing::error!(
-                tag.from,
-                tag.to,
-                tag.siguldry_key,
-                "The key referenced cannot be found in Siguldry (does this user have access?)"
-            );
-            missing_keys.push(tag.siguldry_key.clone());
         }
 
         // Check IMA keys
@@ -460,15 +519,21 @@ async fn signing_keys(config: &config::Config) -> anyhow::Result<HashMap<String,
                 tracing::error!(
                     tag.from,
                     tag.to,
-                    tag.siguldry_key,
+                    file_signing_key.siguldry_key,
                     "The key referenced cannot be found in Siguldry (does this user have access?)"
                 );
-                missing_keys.push(tag.siguldry_key.clone());
+                missing_keys.push(file_signing_key.siguldry_key.clone());
             }
         }
     }
 
-    Ok(keys)
+    if missing_certs.is_empty() && missing_keys.is_empty() {
+        Ok(keys)
+    } else {
+        Err(anyhow::anyhow!(
+            "Missing signing keys '{missing_keys:?}' and certificates '{missing_certs:?}'"
+        ))
+    }
 }
 
 #[derive(Clone)]
@@ -545,7 +610,16 @@ activate = 1\n"
         .koji
         .tags
         .iter()
-        .map(|tag| tag.siguldry_openpgp_cert.as_str())
+        .flat_map(|tag| &tag.openpgp_keys)
+        .map(|key| key.siguldry_openpgp_cert.as_str())
+        .chain(
+            config
+                .koji
+                .resign_tags
+                .iter()
+                .flat_map(|tag| &tag.openpgp_keys)
+                .map(|key| key.siguldry_openpgp_cert.as_str()),
+        )
         .chain(
             config
                 .ostree

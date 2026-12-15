@@ -73,7 +73,7 @@ pub struct Amqp {
     /// happen at once. Each message will trigger _at least_ one signing request.
     ///
     /// In the case of Koji, each message is a *build* which contains many RPMs,
-    /// and for each RPM in the build an `rpmsign` subprocess is run. There is a
+    /// and for each RPM in the build `rpmsign` runs once per key. There is a
     /// separate limit for the number of signing operations to allow. Refer to
     /// [`Siguldry`] for details.
     ///
@@ -217,6 +217,12 @@ impl Credentials {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Koji {
+    /// This is only used for testing without needing to stand up a real Koji.
+    ///
+    /// When the CLI "process" command is run with this setting, this config
+    /// can be used to specify the data that would have come from Koji.
+    #[cfg(feature = "_private-feature-stub-koji")]
+    pub stub: Option<KojiStub>,
     /// The path to the Koji XMLRPC server; for example `https://koji.fedoraproject.org/kojihub`.
     pub url: String,
     /// The instance name of this Koji; used to filter out AMQP messages from other Koji instances
@@ -241,9 +247,48 @@ pub struct Koji {
     pub resign_tags: Vec<ResignTag>,
 }
 
+/// Mock data for a Koji response for a build.
+///
+/// # Example
+///
+/// ```toml
+/// [koji.stub]
+/// output_dir = "/location/to/write/signed/rpms"
+///
+/// # The data Koji would return when querying the build tag history
+/// [koji.stub.build]
+/// id = 1
+/// tag_history = [{ create_event = 1, creator_name = "bodhi", tag_name = "f45-signing-pending" }]
+///
+/// # A list of RPMs in the build
+/// [[koji.stub.build.rpms]]
+/// id = 42
+/// draft = false
+/// name = "autopen-test"
+/// version = "1"
+/// release = "1"
+/// arch = "noarch"
+/// size = 8192
+/// url = "http://127.0.0.1:8000/test.rpm"
+/// sha256sum = "46a9d5bde718bf366178313019f04a753bad00685d38e3ec81c8628f35dfcb1b"
+/// existing_sigkeys = []
+/// ```
+#[cfg(feature = "_private-feature-stub-koji")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KojiStub {
+    /// The build data as Koji would return it.
+    pub build: crate::koji::Build,
+    /// An existing directory where the stub copies each signed RPM as `<rpm_id>.rpm`
+    /// instead of pushing the signature to Koji.
+    pub output_dir: PathBuf,
+}
+
 impl Default for Koji {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "_private-feature-stub-koji")]
+            stub: None,
             url: "https://koji.fedoraproject.org/kojihub".to_string(),
             instance: "primary".to_string(),
             readonly: false,
@@ -311,7 +356,7 @@ impl Default for KojiAuthentication {
 /// Define a tag in Koji that we should auto-sign when packages are added.
 ///
 /// When a build is tagged into the "from" tag, we will sign it using the configured
-/// key, then move the build to the "to" tag.
+/// keys, then move the build to the "to" tag.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tag {
@@ -319,12 +364,19 @@ pub struct Tag {
     pub from: String,
     /// The name of the destination tag in koji
     pub to: String,
-    /// The name of the key in Siguldry to sign with
-    pub siguldry_key: String,
-    /// The name of the OpenPGP certificate associated with the key that
-    /// should be used when signing.
-    pub siguldry_openpgp_cert: String,
-    /// The PKCS #11 URI to use for IMA signatures.
+    /// One or more keys to sign RPMs that match this tag.
+    ///
+    /// If more than one signing key is specified, there are a few things to be aware of.
+    /// First, signing is performed by repeated calls to `rpmsign` in the order the keys are
+    /// specified. Second, if the `[Rpm::with_rpmv4]` setting is used, the _first_ key in this
+    /// list that is of type RSA, EcDSA, or EdDSA is used for the v4 signature.
+    ///
+    /// Finally, the Koji sigkey identifer used when pushing the signatures to Koji is the
+    /// last 8 characters of the key's fingerprint (lowercase). If multiple keys are specified,
+    /// it's the last 8 characters of each key's fingerprint (lowercase), sorted alphabetically,
+    /// joined by '-' characters.
+    pub openpgp_keys: Vec<OpenPgpKey>,
+    /// The key to use for IMA signatures.
     ///
     /// If not set, the RPM will not be signed for IMA. Requires RPM 6.1+.
     pub file_signing_key: Option<Ima>,
@@ -333,9 +385,19 @@ pub struct Tag {
     pub trusted_taggers: Vec<String>,
     /// An optional side tag definition.
     ///
-    /// Builds that match the side tag pattern will also be signed by the key
+    /// Builds that match the side tag pattern will also be signed by the keys
     /// used for this tag.
     pub sidetags: Option<SideTag>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenPgpKey {
+    /// The name of the key in Siguldry to sign with
+    pub siguldry_key: String,
+    /// The name of the OpenPGP certificate associated with the key that
+    /// should be used when signing.
+    pub siguldry_openpgp_cert: String,
 }
 
 /// A Koji tag that should be (re)signed with a particular key.
@@ -348,14 +410,20 @@ pub struct ResignTag {
     /// The name of the Koji tag to re-sign.
     pub name: String,
 
-    /// The name of the key in Siguldry to sign with
-    pub siguldry_key: String,
+    /// One or more keys to sign RPMs that match this tag.
+    ///
+    /// If more than one signing key is specified, there are a few things to be aware of.
+    /// First, signing is performed by repeated calls to `rpmsign` in the order the keys are
+    /// specified. Second, if the `[Rpm::with_rpmv4]` setting is used, the _first_ key in this
+    /// list that is of type RSA, EcDSA, or EdDSA is used for the v4 signature.
+    ///
+    /// Finally, the Koji sigkey identifer used when pushing the signatures to Koji is the
+    /// last 8 characters of the key's fingerprint (lowercase). If multiple keys are specified,
+    /// it's the last 8 characters of each key's fingerprint (lowercase), sorted alphabetically,
+    /// joined by '-' characters.
+    pub openpgp_keys: Vec<OpenPgpKey>,
 
-    /// The name of the OpenPGP certificate associated with the key that
-    /// should be used when signing.
-    pub siguldry_openpgp_cert: String,
-
-    /// The PKCS #11 URI to use for IMA signatures.
+    /// The key to use for IMA signatures.
     ///
     /// If not set, the RPM will not be signed for IMA. Requires RPM 6.1+.
     pub file_signing_key: Option<Ima>,
@@ -377,7 +445,7 @@ pub struct Ima {
 /// Sidetags are build tags branched off a base tag.
 ///
 /// This configuration allows the admin to define a regular expression to match
-/// tag names, which will be signed using the key configured on the parent tag.
+/// tag names, which will be signed using the keys configured on the parent tag.
 ///
 /// Side tags contain the base tag's name and the sequence ID of the side tag.
 /// Koji allows these to be prefixed, suffixed, and split with arbitrary strings.
@@ -694,8 +762,10 @@ mod tests {
         Tag {
             from: from.to_string(),
             to: to.to_string(),
-            siguldry_key: "demo".to_string(),
-            siguldry_openpgp_cert: "demo-openpgp".to_string(),
+            openpgp_keys: vec![OpenPgpKey {
+                siguldry_key: "demo".to_string(),
+                siguldry_openpgp_cert: "demo-openpgp".to_string(),
+            }],
             file_signing_key: None,
             trusted_taggers: vec!["bodhi".to_string()],
             sidetags: None,
