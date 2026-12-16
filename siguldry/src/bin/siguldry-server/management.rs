@@ -139,15 +139,19 @@ fn set_binding_pin(config: &mut Config, pin_file: Option<PathBuf>) -> anyhow::Re
 
 #[instrument(skip_all)]
 pub async fn manage(command: ManagementCommands, mut config: Config) -> anyhow::Result<()> {
-    let db_pool = db::pool(
-        config
-            .database()
-            .as_os_str()
-            .to_str()
-            .ok_or_else(|| anyhow::anyhow!("Database path isn't valid UTF8"))?,
-        false,
-    )
-    .await?;
+    let db_path = config.database();
+
+    let db_pool = if matches!(&command, ManagementCommands::Migrate {}) {
+        db::migration_pool(&db_path).await?
+    } else {
+        db::pool(
+            db_path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Database path isn't valid UTF8"))?,
+            false,
+        )
+        .await?
+    };
 
     let mut conn = db_pool.begin().await?;
     match command {
@@ -1857,12 +1861,20 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_creates_database() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let test = TestConfig::new(false).await?;
 
         let db_path = test.config().database();
         assert!(!db_path.exists());
         manage(ManagementCommands::Migrate {}, test.config().clone()).await?;
         assert!(db_path.exists());
+
+        let mode = std::fs::metadata(&db_path)?.permissions().mode();
+        assert_eq!(
+            mode & 0o007,
+            0,
+            "Database must not grant any permissions to others"
+        );
 
         Ok(())
     }

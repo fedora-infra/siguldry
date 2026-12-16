@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Microsoft Corporation.
 
-use std::{num::NonZeroU32, path::PathBuf, str::FromStr};
+use std::io::ErrorKind;
+use std::os::unix::fs::OpenOptionsExt;
+use std::{
+    fs::OpenOptions,
+    num::NonZeroU32,
+    path::{Path, PathBuf},
+    str::FromStr,
+};
 
 use anyhow::Context;
 use cryptoki::{
@@ -37,17 +44,49 @@ pub async fn migrate(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Apply shared SQLite connection options.
+fn common_options(opts: SqliteConnectOptions) -> SqliteConnectOptions {
+    opts.foreign_keys(true).optimize_on_close(true, Some(400))
+}
+
+/// Create a database for migration without making it world-readable.
+pub async fn migration_pool(path: &Path) -> anyhow::Result<Pool<Sqlite>> {
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o640)
+        .open(path)
+    {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Failed to create database at {}", path.display()));
+        }
+    }
+
+    let opts = common_options(
+        SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(false),
+    );
+
+    SqlitePool::connect_with(opts)
+        .await
+        .with_context(|| format!("Failed to connect to the database at {}", path.display()))
+}
+
 /// Get a database pool.
 ///
 /// If `read_only` is `true`, the database will be opened in read-only mode.
 #[instrument]
 pub async fn pool(db_uri: &str, read_only: bool) -> anyhow::Result<Pool<Sqlite>> {
-    let opts = SqliteConnectOptions::from_str(db_uri)
-        .context("The database URL couldn't be parsed.")?
-        .create_if_missing(true)
-        .foreign_keys(true)
-        .read_only(read_only)
-        .optimize_on_close(true, Some(400));
+    let opts = common_options(
+        SqliteConnectOptions::from_str(db_uri)
+            .context("The database URL couldn't be parsed.")?
+            .create_if_missing(true)
+            .read_only(read_only),
+    );
     SqlitePool::connect_with(opts)
         .await
         .with_context(|| format!("Failed to connect to the database at {db_uri}"))
