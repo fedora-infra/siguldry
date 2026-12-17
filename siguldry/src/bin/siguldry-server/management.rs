@@ -139,19 +139,15 @@ fn set_binding_pin(config: &mut Config, pin_file: Option<PathBuf>) -> anyhow::Re
 
 #[instrument(skip_all)]
 pub async fn manage(command: ManagementCommands, mut config: Config) -> anyhow::Result<()> {
-    let db_path = config.database();
-
-    let db_pool = if matches!(&command, ManagementCommands::Migrate {}) {
-        db::migration_pool(&db_path).await?
-    } else {
-        db::pool(
-            db_path
-                .to_str()
-                .ok_or_else(|| anyhow::anyhow!("Database path isn't valid UTF8"))?,
-            false,
-        )
-        .await?
-    };
+    let db_pool = db::pool(
+        config
+            .database()
+            .as_os_str()
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("Database path isn't valid UTF8"))?,
+        false,
+    )
+    .await?;
 
     let mut conn = db_pool.begin().await?;
     match command {
