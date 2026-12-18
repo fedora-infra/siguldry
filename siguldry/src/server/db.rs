@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) Microsoft Corporation.
 
-use std::{num::NonZeroU32, path::PathBuf, str::FromStr};
+use std::{
+    fs::OpenOptions, io::ErrorKind, num::NonZeroU32, os::unix::fs::OpenOptionsExt, path::PathBuf,
+    str::FromStr,
+};
 
 use anyhow::Context;
 use cryptoki::{
@@ -40,14 +43,43 @@ pub async fn migrate(pool: &Pool<Sqlite>) -> anyhow::Result<()> {
 /// Get a database pool.
 ///
 /// If `read_only` is `true`, the database will be opened in read-only mode.
+/// Otherwise, new database files are created with mode `0o640`, subject to
+/// the process umask.
 #[instrument]
 pub async fn pool(db_uri: &str, read_only: bool) -> anyhow::Result<Pool<Sqlite>> {
     let opts = SqliteConnectOptions::from_str(db_uri)
         .context("The database URL couldn't be parsed.")?
-        .create_if_missing(true)
+        .create_if_missing(false)
         .foreign_keys(true)
         .read_only(read_only)
         .optimize_on_close(true, Some(400));
+
+    // In-memory databases must not create files on disk.
+    let (database, params) = db_uri.split_once('?').unwrap_or((db_uri, ""));
+    let in_memory = matches!(
+        database,
+        ":memory:" | "sqlite::memory:" | "sqlite://:memory:"
+    ) || params.split('&').any(|param| param == "mode=memory");
+
+    // Create new database files without making them world-readable.
+    if !read_only && !in_memory {
+        let path = opts.get_filename();
+
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o640)
+            .open(path)
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("Failed to create database at {}", path.display()));
+            }
+        }
+    }
+
     SqlitePool::connect_with(opts)
         .await
         .with_context(|| format!("Failed to connect to the database at {db_uri}"))

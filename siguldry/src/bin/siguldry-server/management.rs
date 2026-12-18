@@ -2026,12 +2026,20 @@ mod tests {
 
     #[tokio::test]
     async fn migrate_creates_database() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
         let test = TestConfig::new(false).await?;
 
         let db_path = test.config().database();
         assert!(!db_path.exists());
         manage(ManagementCommands::Migrate {}, test.config().clone()).await?;
         assert!(db_path.exists());
+
+        let mode = std::fs::metadata(&db_path)?.permissions().mode();
+        assert_eq!(
+            mode & 0o007,
+            0,
+            "Database must not grant any permissions to others"
+        );
 
         Ok(())
     }
