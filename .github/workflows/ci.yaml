@@ -158,6 +158,9 @@ jobs:
         # the latest RHEL 10 minor release. 10.1 targets 1.88.
         rust-toolchain: [stable, "1.88"]
         include:
+          - container-image: quay.io/fedora/fedora:45
+            rust-toolchain: stable
+            coverage: true
           - container-image: quay.io/almalinuxorg/almalinux:10.3
             rust-toolchain: system
           - container-image: quay.io/centos/centos:stream10
@@ -180,16 +183,24 @@ jobs:
         id: rust-toolchain
         with:
           toolchain: ${{matrix.rust-toolchain}}
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools-preview
 
-      - name: Install nextest
+      - name: Install test tools
         uses: taiki-e/install-action@v2.90.8
         with:
-          tool: nextest@0.9
+          tool: nextest@0.9,cargo-llvm-cov
 
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           prefix-key: "${{ matrix.container-image }}"
+
+      # This lets us do stuff without needing to go through the cargo llvm-cov CLI
+      - name: Set up coverage environment variables
+        if: matrix.coverage
+        run: |
+          cargo llvm-cov show-env --sh > "$RUNNER_TEMP/coverage.sh"
+          . "$RUNNER_TEMP/coverage.sh"
+          cargo llvm-cov clean --workspace
 
       - name: Download sigul data artifact
         uses: actions/download-artifact@v8.0.2
@@ -235,7 +246,11 @@ jobs:
           chmod -R 777 /run/pesign/
 
       - name: cargo build
-        run: cargo build
+        run: |
+          if [ "${{ matrix.coverage }}" = "true" ]; then
+            . "$RUNNER_TEMP/coverage.sh"
+          fi
+          cargo build
 
       - name: Install PKCS#11 module for autopen integration tests
         run: |
@@ -244,6 +259,10 @@ jobs:
 
       - name: Run unit tests
         run: |
+          if [ "${{ matrix.coverage }}" = "true" ]; then
+            . "$RUNNER_TEMP/coverage.sh"
+          fi
+
           pkcs11_provider_version=$(rpm -q --queryformat '%{VERSION}' pkcs11-provider)
           version_comparison=$(rpm --eval "%{lua:print(rpm.vercmp('$pkcs11_provider_version', '1.1'))}")
           if (( version_comparison < 0 )); then
@@ -251,6 +270,38 @@ jobs:
           else
             cargo nextest run
           fi
+
+      - name: Generate coverage reports
+        if: matrix.coverage
+        run: |
+          . "$RUNNER_TEMP/coverage.sh"
+          cargo llvm-cov report --html
+          cargo llvm-cov report --json --summary-only --output-path target/coverage.json
+
+      - name: Upload HTML coverage report
+        if: matrix.coverage
+        id: coverage
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage
+          path: target/llvm-cov/html/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+      - name: Summarize coverage
+        if: matrix.coverage
+        env:
+          COVERAGE_URL: ${{ steps.coverage.outputs.artifact-url }}
+        run: |
+          . "$RUNNER_TEMP/coverage.sh"
+          {
+            echo '## Code coverage'
+            echo '```'
+            cargo llvm-cov report --color never
+            echo '```'
+            echo "[Download the full coverage report](${COVERAGE_URL})"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check manual is up-to-date
         run: cargo xtask manual && test -z "$(git status --porcelain)"
