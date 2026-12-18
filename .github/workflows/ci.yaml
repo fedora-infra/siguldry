@@ -226,6 +226,7 @@ jobs:
             acl \
             clang \
             gnupg-pkcs11-scd \
+            ima-evm-utils \
             kryoptic \
             nss-tools \
             opensc \
@@ -237,6 +238,8 @@ jobs:
             pkg-config \
             python3-devel \
             python3-koji \
+            rpm-build \
+            rpm-sign \
             sbsigntools \
             sequoia-sq \
             sqlite-devel
@@ -258,18 +261,26 @@ jobs:
           echo "module: libsiguldry_pkcs11.so" > /usr/share/p11-kit/modules/siguldry.module
 
       - name: Run unit tests
+        shell: bash
         run: |
           if [ "${{ matrix.coverage }}" = "true" ]; then
             . "$RUNNER_TEMP/coverage.sh"
           fi
 
+          nextest_args=(--features siguldry-fedora-autopen/_private-feature-stub-koji)
+
+          # RPM IMA signing requires RPM v6.1 (F45+)
+          . /etc/os-release
+          if [[ "$ID" != fedora ]] || (( VERSION_ID < 45 )); then
+            nextest_args+=(-E 'not (package(=siguldry-fedora-autopen) & test(=sign_rpm_with_ima))')
+          fi
+
           pkcs11_provider_version=$(rpm -q --queryformat '%{VERSION}' pkcs11-provider)
           version_comparison=$(rpm --eval "%{lua:print(rpm.vercmp('$pkcs11_provider_version', '1.1'))}")
           if (( version_comparison < 0 )); then
-            cargo nextest --profile pkcs11provider10 run
-          else
-            cargo nextest run
+            nextest_args+=(--profile pkcs11provider10)
           fi
+          cargo nextest run "${nextest_args[@]}"
 
       - name: Generate coverage reports
         if: matrix.coverage

@@ -11,6 +11,13 @@ An AMQP client to auto-sign Fedora build artifacts
 keywords = ["rpmsign", "amqp", "siguldry", "fedora"]
 repository = "https://github.com/fedora-infra/siguldry"
 
+[features]
+_private-feature-stub-koji = []
+
+[[test]]
+name = "rpmsign"
+required-features = ["_private-feature-stub-koji"]
+
 [dependencies.anyhow]
 workspace = true
 
@@ -95,6 +102,9 @@ features = ["std", "registry", "fmt", "env-filter"]
 [dependencies.uuid]
 workspace = true
 features = ["v4", "v7", "serde"]
+
+[dev-dependencies.assert_cmd]
+workspace = true
 
 [dev-dependencies.wiremock]
 version = "0.6"

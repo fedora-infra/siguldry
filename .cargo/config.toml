@@ -1,5 +1,6 @@
 [alias]
 xtask = "run --package xtask --"
+nextest-run = "nextest run --features siguldry-fedora-autopen/_private-feature-stub-koji"
 
 [resolver]
 incompatible-rust-versions = "fallback"

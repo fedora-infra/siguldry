@@ -23,23 +23,11 @@ use tracing::{Instrument, Level, instrument};
 
 use crate::{
     PgpConfig, SignContext,
-    config::{Config, Ima, ResignTag, SigningTool},
+    config::{Config, Ima, OpenPgpKey, ResignTag, SigningTool},
     koji::{KojiHandle, KojiOps, Rpm},
 };
 
 const MB: usize = 1024 * 1024;
-
-/// Derive the Koji "sigkey" from the signing certificate
-///
-/// Koji identifies signing keys by the last 4 bytes of the OpenPGP Key ID, hex-encoded,
-/// which is just the last 8 characters of the fingerprint.
-fn koji_sigkey(cert: &Certificate) -> String {
-    cert.fingerprint
-        .chars()
-        .skip(cert.fingerprint.chars().count() - 8)
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
-}
 
 /// This is the koji_fedoramessaging.tag.TagV1 schema sent by Koji.
 ///
@@ -85,7 +73,7 @@ pub async fn resign_tags<K: crate::koji::KojiOps>(signing_context: SignContext<K
     loop {
         let mut resign_tag_tasks = JoinSet::new();
         for tag in signing_context.config.koji.resign_tags.iter() {
-            tracing::info!(tag.name, tag.siguldry_key, ?tag.file_signing_key, "Beginning mass re-signing operation");
+            tracing::info!(tag.name, ?tag.openpgp_keys, ?tag.file_signing_key, "Beginning mass re-signing operation");
             let signer = signing_context.koji_signer.clone();
             resign_tag_tasks.spawn(
                 signer
@@ -145,6 +133,56 @@ impl<K: KojiOps> KojiSigner<K> {
             concurrency,
             storage_limit,
         }
+    }
+
+    fn openpgp_cert(&self, signing_key: &OpenPgpKey) -> anyhow::Result<&Certificate> {
+        self.signing_keys
+            .get(&signing_key.siguldry_key)
+            .and_then(|key| {
+                key.certificates
+                    .iter()
+                    .find(|cert| cert.name == signing_key.siguldry_openpgp_cert)
+            })
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Failed to find the OpenPGP certificate {} for signing key {}",
+                    signing_key.siguldry_openpgp_cert,
+                    signing_key.siguldry_key
+                )
+            })
+    }
+
+    /// Sort the short key IDs for a stable Koji label without changing signing order.
+    /// Derive the Koji "sigkey" from the signing certificate
+    ///
+    /// Koji historically identified signing keys by the last 4 bytes of the OpenPGP Key ID,
+    /// hex-encoded, which is just the last 8 characters of the fingerprint. In 1.36, it
+    /// supports an arbitrary label as long as it's lower-case, and doesn't include "/" or
+    /// ".".
+    ///
+    /// We'll stick with the theme of fingerprint suffixes, but when multiple keys are used
+    /// to sign, it's all of them joined by "-", sorted alphabetically.
+    fn koji_sigkey(&self, keys: &[OpenPgpKey]) -> anyhow::Result<String> {
+        if keys.is_empty() {
+            return Err(anyhow::anyhow!(
+                "Tag must have at least one OpenPGP signing key"
+            ));
+        }
+
+        let mut ids = keys
+            .iter()
+            .map(|key| {
+                let cert = self.openpgp_cert(key)?;
+                Ok(cert
+                    .fingerprint
+                    .chars()
+                    .skip(cert.fingerprint.chars().count() - 8)
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect())
+            })
+            .collect::<Result<Vec<String>, anyhow::Error>>()?;
+        ids.sort();
+        Ok(ids.join("-"))
     }
 
     #[instrument(skip(self, build), err(level = Level::WARN), fields(build.id = build.build_id, tag.id = build.tag_id))]
@@ -227,23 +265,7 @@ impl<K: KojiOps> KojiSigner<K> {
                 );
             })?;
 
-        let cert = self
-            .signing_keys
-            .get(&tag.siguldry_key)
-            .and_then(|key| {
-                key.certificates
-                    .iter()
-                    .find(|cert| cert.name == tag.siguldry_openpgp_cert)
-            })
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Failed to find the OpenPGP certificate {} for signing key {}",
-                    tag.siguldry_openpgp_cert,
-                    tag.siguldry_key
-                )
-            })?;
-
-        let sigkey = koji_sigkey(cert);
+        let sigkey = self.koji_sigkey(&tag.openpgp_keys)?;
         let rpm_ids = koji_build.rpms.iter().map(|r| r.id).collect::<Vec<_>>();
         let mut signing_tasks = tokio::task::JoinSet::new();
         for rpm in koji_build.rpms.into_iter().filter(|rpm| {
@@ -259,7 +281,7 @@ impl<K: KojiOps> KojiSigner<K> {
                     rpm.version,
                     rpm.release,
                     rpm.arch,
-                    "Skipping RPM since it's already been signed by this key"
+                    "Skipping RPM since it already has this signature header"
                 );
                 false
             } else {
@@ -298,8 +320,8 @@ impl<K: KojiOps> KojiSigner<K> {
                     None
                 };
 
-            let siguldry_key = tag.siguldry_key.clone();
-            let siguldry_cert = tag.siguldry_openpgp_cert.clone();
+            let openpgp_keys = tag.openpgp_keys.clone();
+            let expected_sigkey = sigkey.clone();
             let file_signing_key = tag.file_signing_key.clone();
             signing_tasks.spawn(
                 async move {
@@ -309,8 +331,8 @@ impl<K: KojiOps> KojiSigner<K> {
                         task_signer,
                         target_dir,
                         rpm,
-                        siguldry_key,
-                        siguldry_cert,
+                        expected_sigkey,
+                        openpgp_keys,
                         file_signing_key,
                     )
                     .await
@@ -321,7 +343,7 @@ impl<K: KojiOps> KojiSigner<K> {
 
         // Wait for all the signatures to complete and, if all succeed, move the build over.
         // In the event that some fail we return the error and retry later, we'll skip over
-        // any RPM that has been signed by the requested key ID, so we'll keep making forward
+        // any RPM that already has the requested sigkey, so we'll keep making forward
         // progress.
         //
         // We use join_next() for more accurate metrics reporting over join_all()
@@ -361,7 +383,13 @@ impl<K: KojiOps> KojiSigner<K> {
         );
         self.koji
             .move_build(build.build_id, sigkey.clone(), tag_from, tag_to)
-            .await.with_context(||format!("All RPMs in {} were signed by keyid {}, but moving the build to the new tag failed", build.build_id, sigkey))?;
+            .await
+            .with_context(|| {
+                format!(
+                    "All RPMs in {} have sigkey {}, but moving the build to the new tag failed",
+                    build.build_id, sigkey
+                )
+            })?;
 
         // This won't catch cleanup failures where the drop happens in prior error paths
         let path = temp_dir.path().display().to_string();
@@ -395,31 +423,15 @@ impl<K: KojiOps> KojiSigner<K> {
                 );
             })?;
 
-        let cert = self
-            .signing_keys
-            .get(&tag.siguldry_key)
-            .and_then(|key| {
-                key.certificates
-                    .iter()
-                    .find(|cert| cert.name == tag.siguldry_openpgp_cert)
-            })
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "Failed to find the OpenPGP certificate {} for signing key {}",
-                    tag.siguldry_openpgp_cert,
-                    tag.siguldry_key
-                )
-            })?;
-
-        let sigkey = koji_sigkey(cert);
+        let sigkey = self.koji_sigkey(&tag.openpgp_keys)?;
         let mut signing_tasks = tokio::task::JoinSet::new();
 
         while let Ok(Some(chunk)) = self.koji.rpms_to_sign_in_tag(&tag.name, &sigkey).await {
             for rpm in chunk.rpms_to_sign {
                 let work_dir = temp_dir.path().to_path_buf();
                 let task_signer = self.clone();
-                let siguldry_key = tag.siguldry_key.clone();
-                let siguldry_cert = tag.siguldry_openpgp_cert.clone();
+                let openpgp_keys = tag.openpgp_keys.clone();
+                let expected_sigkey = sigkey.clone();
                 let file_signing_key = tag.file_signing_key.clone();
                 let rpm_size_in_mb = rpm.size >> 20;
                 if let Some(storage_limit) = self.config.rpm.storage_limit_mb
@@ -498,8 +510,8 @@ impl<K: KojiOps> KojiSigner<K> {
                             task_signer,
                             work_dir,
                             rpm,
-                            siguldry_key,
-                            siguldry_cert,
+                            expected_sigkey,
+                            openpgp_keys,
                             file_signing_key,
                         )
                         .await
@@ -534,16 +546,16 @@ async fn call_rpmsign<K: KojiOps>(
     task_signer: KojiSigner<K>,
     target_dir: PathBuf,
     rpm: Rpm,
-    key_name: String,
-    cert_name: String,
+    expected_sigkey: String,
+    openpgp_keys: Vec<OpenPgpKey>,
     file_signing_key: Option<Ima>,
 ) -> anyhow::Result<()> {
     match inner_call_rpmsign(
         task_signer,
         target_dir,
         rpm,
-        key_name,
-        cert_name,
+        expected_sigkey,
+        openpgp_keys,
         file_signing_key,
     )
     .await
@@ -561,7 +573,7 @@ async fn call_rpmsign<K: KojiOps>(
     }
 }
 
-/// Issue the call to rpmsign.
+/// Issue the call(s) to rpmsign.
 ///
 /// Warning: This function does not handle acquiring the proper permits or metrics,
 /// and should not be called directly.
@@ -570,78 +582,114 @@ async fn inner_call_rpmsign<K: KojiOps>(
     task_signer: KojiSigner<K>,
     target_dir: PathBuf,
     rpm: Rpm,
-    key_name: String,
-    cert_name: String,
+    expected_sigkey: String,
+    openpgp_keys: Vec<OpenPgpKey>,
     file_signing_key: Option<Ima>,
 ) -> anyhow::Result<()> {
-    let cert = task_signer
-        .signing_keys
-        .get(&key_name)
-        .and_then(|key| key.certificates.iter().find(|cert| cert.name == cert_name))
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Failed to find the OpenPGP certificate {} for signing key {}",
-                cert_name,
-                key_name,
-            )
-        })?;
+    let _active_guard = Gauge::increment(crate::metrics_utils::rpms_active(), 1_f64);
+    let commands = rpmsign_commands(&task_signer, &openpgp_keys, file_signing_key.as_ref())?;
+    let path = download(&task_signer.http_client, target_dir, &rpm).await?;
 
-    let fingerprint = cert.fingerprint.clone();
-    let expected_sigkey = koji_sigkey(cert);
-    let siguldry_key = key_name;
-    let gpg_home = task_signer
-        .pgp_home
-        .gpg_homedirs
-        .get(&fingerprint)
-        .ok_or_else(|| {
-            anyhow::anyhow!("OpenPGP fingerprint {fingerprint} missing from gpg homedirs!")
-        })?
-        .to_owned();
-    let ima_certificate = file_signing_key
-        .as_ref()
-        .map(|ima| {
-            task_signer
-                .signing_keys
-                .get(&ima.siguldry_key)
-                .and_then(|k| {
-                    k.certificates
-                        .iter()
-                        .find(|c| c.name == ima.siguldry_x509_cert)
-                })
-        })
-        .ok_or_else(|| anyhow::anyhow!("The referenced IMA key couldn't be found!"))?
-        .cloned();
+    for mut command in commands {
+        command.arg(&path);
+        run_rpmsign(command).await?;
+    }
+    tracing::info!(
+        rpm.id,
+        rpm.name,
+        rpm.epoch = rpm.epoch.unwrap_or(0),
+        rpm.version,
+        rpm.release,
+        rpm.arch,
+        ?openpgp_keys,
+        siguldry_key_ima = file_signing_key
+            .as_ref()
+            .map(|ima| ima.siguldry_key.as_str()),
+        "Successfully signed RPM"
+    );
 
-    if file_signing_key.is_some() && ima_certificate.is_none() {
+    task_signer
+        .koji
+        .add_signature(rpm.id, expected_sigkey, path.to_path_buf())
+        .await
+        .context("Signing succeeded, but adding the signature to Koji failed")?;
+
+    let _ = path.close().inspect_err(|error| {
+        tracing::error!(?error, "Failed to remove RPM after signing");
+    });
+
+    Ok(())
+}
+
+/// Build a set of signing commands based on the key configuration.
+///
+/// In order to avoid repeated IMA signatures, it's important that the argument
+/// is only present for one signing request and excluded later as rpmsign removes
+/// the old signatures even if it's the same key/cert.
+fn rpmsign_commands<K: KojiOps>(
+    signer: &KojiSigner<K>,
+    openpgp_keys: &[OpenPgpKey],
+    file_signing_key: Option<&Ima>,
+) -> anyhow::Result<Vec<Command>> {
+    if openpgp_keys.is_empty() {
         return Err(anyhow::anyhow!(
-            "The referenced IMA certificate couldn't be found!"
+            "There needs to be at least one OpenPGP signing key"
         ));
     }
 
-    let _active_guard = Gauge::increment(crate::metrics_utils::rpms_active(), 1_f64);
-    let path = download(&task_signer.http_client, target_dir, &rpm).await?;
-
-    let mut command = Command::new("rpmsign");
-    command
-        .kill_on_drop(true)
-        .env_clear()
-        .env("OPENSSL_CONF", &task_signer.pgp_home.openssl_config)
-        .env("GNUPGHOME", &gpg_home)
-        .env("SEQUOIA_HOME", &task_signer.pgp_home.sq_homedir)
-        .arg("--resign")
-        .arg(format!("--key-id={fingerprint}"));
-    match task_signer.config.rpm.signing_tool {
-        SigningTool::Sq => command.arg("--define").arg("_openpgp_sign sq"),
-        SigningTool::Gpg => command
-            .arg("--define")
-            .arg("_openpgp_sign gpg")
-            .arg("--define")
-            .arg("_gpg_sign_cmd_extra_args --batch --pinentry-mode cancel"),
-    };
-    if task_signer.config.rpm.with_rpmv4 {
-        command.arg("--rpmv4");
+    let mut commands = Vec::with_capacity(openpgp_keys.len());
+    for (index, key) in openpgp_keys.iter().enumerate() {
+        let fingerprint = &signer.openpgp_cert(key)?.fingerprint;
+        let gpg_home = signer
+            .pgp_home
+            .gpg_homedirs
+            .get(fingerprint)
+            .ok_or_else(|| {
+                anyhow::anyhow!("OpenPGP fingerprint {fingerprint} missing from gpg homedirs!")
+            })?;
+        let mut command = Command::new("rpmsign");
+        command
+            .kill_on_drop(true)
+            .env_clear()
+            .env(
+                "LIBSIGULDRY_PKCS11_PROXY_PATH",
+                &signer.config.siguldry.client_proxy_socket,
+            )
+            .env("OPENSSL_CONF", &signer.pgp_home.openssl_config)
+            .env("GNUPGHOME", gpg_home)
+            .env("SEQUOIA_HOME", &signer.pgp_home.sq_homedir)
+            .arg(if index == 0 { "--resign" } else { "--addsign" })
+            .arg(format!("--key-id={fingerprint}"));
+        // This shouldn't matter as Fedora 46 is moving to v6, but in case that slips...
+        if openpgp_keys.len() > 1 {
+            command.arg("--rpmv6");
+        }
+        // Only does something if there's not already a v4 compatible signature AND the
+        // key algorithm is RSA, EcDSA, or EdDSA.
+        if signer.config.rpm.with_rpmv4 {
+            command.arg("--rpmv4");
+        }
+        match signer.config.rpm.signing_tool {
+            SigningTool::Sq => command.arg("--define").arg("_openpgp_sign sq"),
+            SigningTool::Gpg => command
+                .arg("--define")
+                .arg("_openpgp_sign gpg")
+                .arg("--define")
+                .arg("_gpg_sign_cmd_extra_args --batch --pinentry-mode cancel"),
+        };
+        commands.push(command);
     }
-    if let (Some(file_signing_key), Some(cert)) = (&file_signing_key, &ima_certificate) {
+
+    if let Some(file_signing_key) = file_signing_key {
+        let key = signer
+            .signing_keys
+            .get(&file_signing_key.siguldry_key)
+            .context("The referenced IMA key couldn't be found!")?;
+        let cert = key
+            .certificates
+            .iter()
+            .find(|c| c.name == file_signing_key.siguldry_x509_cert)
+            .context("The referenced IMA certificate couldn't be found!")?;
         let cert = openssl::x509::X509::from_pem(cert.certificate.as_bytes())?;
         let keyid = cert
             .subject_key_id()
@@ -654,7 +702,9 @@ async fn inner_call_rpmsign<K: KojiOps>(
             .ok_or_else(|| {
                 anyhow::anyhow!("IMA certificate's Subject Key Identifier is too short")
             })?;
-        command
+
+        let first = commands.first_mut().context("No OpenPGP signing keys")?;
+        first
             .arg("--signfiles")
             .arg("--fskpath")
             .arg(format!(
@@ -670,9 +720,13 @@ async fn inner_call_rpmsign<K: KojiOps>(
             "Signing RPM for IMA"
         );
     }
+
+    Ok(commands)
+}
+
+async fn run_rpmsign(mut command: Command) -> anyhow::Result<()> {
     let sign_start_time = std::time::Instant::now();
     let output = command
-        .arg(&path)
         .output()
         .await
         .context("Failed to spawn rpmsign; is it installed?")?;
@@ -699,33 +753,9 @@ async fn inner_call_rpmsign<K: KojiOps>(
             signing_command = ?command,
             "Successfully ran signing command"
         );
-        let siguldry_key_ima = file_signing_key
-            .as_ref()
-            .map(|ima| ima.siguldry_key.as_str());
-        tracing::info!(
-            rpm.id,
-            rpm.name,
-            rpm.epoch = rpm.epoch.unwrap_or(0),
-            rpm.version,
-            rpm.release,
-            rpm.arch,
-            siguldry_key,
-            siguldry_key_ima,
-            "Successfully signed RPM"
-        );
     }
 
-    task_signer
-        .koji
-        .add_signature(rpm.id, expected_sigkey, path.to_path_buf())
-        .await
-        .context("Signing succeeded, but adding the signature to Koji failed")?;
-
-    let _ = path.close().inspect_err(|error| {
-        tracing::error!(?error, "Failed to remove RPM after signing");
-    });
-
-    Ok::<_, anyhow::Error>(())
+    Ok(())
 }
 
 #[instrument(skip_all, err(level = Level::WARN))]
@@ -866,11 +896,6 @@ impl Drop for Gauge {
 mod tests {
     use std::os::unix::fs::MetadataExt;
 
-    use tokio::sync::{
-        Mutex,
-        mpsc::{self, UnboundedReceiver, UnboundedSender},
-    };
-
     use siguldry::protocol::{Certificate, CertificateType, KeyAlgorithm};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
@@ -879,7 +904,7 @@ mod tests {
 
     use crate::{
         config::Tag,
-        koji::{Build, RpmChunk, TagEvent},
+        koji::{Build, StubKoji, TagEvent},
     };
 
     use super::*;
@@ -897,7 +922,7 @@ mod tests {
                 certificates: vec![Certificate {
                     certificate: String::new(),
                     certificate_type: CertificateType::Pgp,
-                    fingerprint: "DEADBEEF".to_string(),
+                    fingerprint: "C0000FFE".to_string(),
                     name: "demo-openpgp".to_string(),
                 }],
                 hybrid_key_name: None,
@@ -915,7 +940,11 @@ mod tests {
         let pgp_home = PgpConfig {
             openssl_config: PathBuf::new(),
             sq_homedir: PathBuf::new(),
-            gpg_homedirs: HashMap::new(),
+            gpg_homedirs: signing_keys
+                .values()
+                .flat_map(|key| &key.certificates)
+                .map(|cert| (cert.fingerprint.clone(), PathBuf::from(&cert.fingerprint)))
+                .collect(),
         };
         KojiSigner::new(
             Arc::new(config),
@@ -932,12 +961,118 @@ mod tests {
         Tag {
             from: from.to_string(),
             to: to.to_string(),
-            siguldry_key: "demo".to_string(),
-            siguldry_openpgp_cert: "demo-openpgp".to_string(),
+            openpgp_keys: vec![OpenPgpKey {
+                siguldry_key: "demo".to_string(),
+                siguldry_openpgp_cert: "demo-openpgp".to_string(),
+            }],
             file_signing_key: None,
             trusted_taggers: vec!["bodhi".to_string()],
             sidetags: None,
         }
+    }
+
+    #[test]
+    fn rpmsign_commands_rejects_empty_key_list() -> anyhow::Result<()> {
+        let signer = signer_with_keys(
+            Config::default(),
+            StubKoji::new(Build::default()),
+            demo_signing_keys(),
+        );
+        let err = rpmsign_commands(&signer, &[], None).unwrap_err();
+        assert_eq!(
+            "There needs to be at least one OpenPGP signing key",
+            err.to_string()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rpmsign_commands_signs_without_ima() -> anyhow::Result<()> {
+        let signer = signer_with_keys(
+            Config::default(),
+            StubKoji::new(Build::default()),
+            demo_signing_keys(),
+        );
+        let tag = sample_tag("from", "to");
+        let commands = rpmsign_commands(&signer, &tag.openpgp_keys, None)?;
+        assert_eq!(commands.len(), 1);
+        assert!(
+            !commands
+                .iter()
+                .any(|c| c.as_std().get_args().any(|arg| arg == "--signfiles"))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn rpmsign_commands_multikey_single_ima_call() -> anyhow::Result<()> {
+        let mut keys = demo_signing_keys();
+        keys.insert(
+            "second-key".to_string(),
+            Key {
+                name: "second-key".to_string(),
+                key_algorithm: KeyAlgorithm::default(),
+                handle: "abcd1234".to_string(),
+                public_key: String::new(),
+                certificates: vec![Certificate {
+                    certificate: String::new(),
+                    certificate_type: CertificateType::Pgp,
+                    fingerprint: "EEEEFF0000C".to_string(),
+                    name: "second-key-openpgp".to_string(),
+                }],
+                hybrid_key_name: None,
+            },
+        );
+        let ima = Ima {
+            siguldry_key: "ima-key".to_string(),
+            siguldry_x509_cert: "ima-x509".to_string(),
+        };
+        // Based on evmctl --keyid-from-cert
+        let expected_skid: u32 = 0xddcf_95bf;
+        keys.insert(
+            ima.siguldry_key.clone(),
+            Key {
+                name: ima.siguldry_key.clone(),
+                key_algorithm: KeyAlgorithm::default(),
+                handle: "ima-handle".to_string(),
+                public_key: String::new(),
+                certificates: vec![Certificate {
+                    // It parses out the SKID so we need a real cert
+                    certificate: include_str!(
+                        "../../devel/creds/secure-boot-code-signing-cert.pem"
+                    )
+                    .to_string(),
+                    certificate_type: CertificateType::X509,
+                    fingerprint: String::new(),
+                    name: ima.siguldry_x509_cert.clone(),
+                }],
+                hybrid_key_name: None,
+            },
+        );
+        let signer = signer_with_keys(Config::default(), StubKoji::new(Build::default()), keys);
+        let mut tag = sample_tag("from", "to");
+        tag.openpgp_keys.push(OpenPgpKey {
+            siguldry_key: "second-key".to_string(),
+            siguldry_openpgp_cert: "second-key-openpgp".to_string(),
+        });
+        let commands = rpmsign_commands(&signer, &tag.openpgp_keys, Some(&ima))?;
+        assert_eq!(commands.len(), 2);
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| c.as_std().get_args().any(|arg| arg == "--signfiles"))
+                .count(),
+            1,
+            "There should be only one command with '--signfiles'",
+        );
+        assert!(commands.iter().any(|c| {
+            c.as_std()
+                .get_args()
+                .any(|arg| arg == format!("_file_signing_key_id {expected_skid}").as_str())
+        }));
+
+        Ok(())
     }
 
     #[test]
@@ -990,75 +1125,6 @@ mod tests {
         }
     }
 
-    /// A mock [`KojiOps`] implementation that returns a fake build and records requests.
-    #[derive(Clone)]
-    struct StubKoji {
-        build: Build,
-        signatures: Arc<UnboundedReceiver<(i64, String, PathBuf)>>,
-        signature_sender: UnboundedSender<(i64, String, PathBuf)>,
-        #[allow(clippy::type_complexity)]
-        move_build: Arc<Mutex<UnboundedReceiver<(i64, String, String, String)>>>,
-        move_build_sender: UnboundedSender<(i64, String, String, String)>,
-    }
-
-    impl StubKoji {
-        pub fn new(build: Build) -> Self {
-            let (signature_sender, signatures) = mpsc::unbounded_channel();
-            let (move_build_sender, move_build) = mpsc::unbounded_channel();
-            Self {
-                build,
-                signatures: Arc::new(signatures),
-                signature_sender,
-                move_build: Arc::new(Mutex::new(move_build)),
-                move_build_sender,
-            }
-        }
-    }
-
-    impl KojiOps for StubKoji {
-        async fn build_info(&self, build_id: i64) -> anyhow::Result<Build> {
-            assert_eq!(self.build.id, build_id);
-            Ok(self.build.clone())
-        }
-
-        async fn rpms_to_sign_in_tag(
-            &self,
-            _tag_name: &str,
-            _sigkey: &str,
-        ) -> anyhow::Result<Option<RpmChunk>> {
-            Ok(None)
-        }
-
-        async fn add_signature(
-            &self,
-            rpm_id: i64,
-            expected_sigkey: String,
-            signed_package: PathBuf,
-        ) -> anyhow::Result<()> {
-            self.signature_sender
-                .send((rpm_id, expected_sigkey, signed_package))?;
-            Ok(())
-        }
-
-        async fn write_signed_rpm(&self, rpm_id: i64, _sigkey: String) -> anyhow::Result<()> {
-            assert!(self.build.rpms.iter().any(|rpm| rpm.id == rpm_id));
-            Ok(())
-        }
-
-        async fn move_build(
-            &self,
-            build_id: i64,
-            expected_sigkey: String,
-            tag_from: String,
-            tag_to: String,
-        ) -> anyhow::Result<i64> {
-            assert_eq!(self.build.id, build_id);
-            self.move_build_sender
-                .send((build_id, expected_sigkey, tag_from, tag_to))?;
-            Ok(1)
-        }
-    }
-
     fn keyless_signer(config: Config, koji: StubKoji) -> KojiSigner<StubKoji> {
         let http_client = reqwest::Client::builder().build().unwrap();
         let pgp_home = PgpConfig {
@@ -1092,13 +1158,14 @@ mod tests {
         });
         let signer = keyless_signer(config, stub);
         signer.sign(sample_build_msg("primary")).await.unwrap();
-        assert!(signer.koji.signatures.is_empty());
+        assert!(signer.koji.signatures.lock().await.is_empty());
     }
 
     /// A missing signing key in the lookup table results in a useful error message
     #[tokio::test]
     async fn sign_is_missing_key() {
         let mut config = Config::default();
+        config.rpm.working_directory = std::env::temp_dir();
         config.koji.instance = "primary".into();
         config.koji.tags = vec![sample_tag("f45-signing-pending", "f45-testing-pending")];
         let stub = StubKoji::new(Build {
@@ -1121,6 +1188,7 @@ mod tests {
     #[tokio::test]
     async fn sign_no_rpms() {
         let mut config = Config::default();
+        config.rpm.working_directory = std::env::temp_dir();
         config.koji.instance = "primary".into();
         config.koji.tags = vec![sample_tag("f45-signing-pending", "f45-testing-pending")];
         let stub = StubKoji::new(Build {
@@ -1133,10 +1201,10 @@ mod tests {
         });
         let signer = signer_with_keys(config, stub, demo_signing_keys());
         signer.sign(sample_build_msg("primary")).await.unwrap();
-        assert!(signer.koji.signatures.is_empty());
-        let (_build_id, _sigkey, from, to) =
-            signer.koji.move_build.lock().await.recv().await.unwrap();
+        assert!(signer.koji.signatures.lock().await.is_empty());
+        let (_build_id, sigkey, from, to) = signer.koji.builds_moved.lock().await.pop().unwrap();
 
+        assert_eq!(sigkey, "c0000ffe");
         assert_eq!(from, "f45-signing-pending");
         assert_eq!(to, "f45-testing-pending");
     }
