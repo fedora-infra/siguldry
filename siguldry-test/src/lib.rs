@@ -512,6 +512,7 @@ impl InstanceBuilder {
             server_listening_address: SocketAddr::from_str("127.0.0.1:0").unwrap(),
             client_listening_address: SocketAddr::from_str("127.0.0.1:0").unwrap(),
             credentials: creds.bridge.clone(),
+            metrics: None,
         };
         let bridge_config_file = tempdir.path().join("bridge.toml");
         std::fs::write(&bridge_config_file, toml::to_string_pretty(&bridge_config)?)?;

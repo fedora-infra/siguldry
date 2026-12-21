@@ -27,11 +27,10 @@ default-features = false
 features = ["tokio", "openssl"]
 
 [dependencies.metrics]
-version = "0.24.6"
+workspace = true
 
 [dependencies.metrics-exporter-prometheus]
-version = "0.18.3"
-default-features = false
+workspace = true
 features = ["http-listener"]
 
 [dependencies.openssl]

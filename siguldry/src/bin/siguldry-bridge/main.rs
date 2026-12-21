@@ -131,6 +131,9 @@ async fn main() -> anyhow::Result<()> {
 
             let root_span = tracing::info_span!("bridge");
             async move {
+                if let Some(metrics) = &config.metrics {
+                    bridge::init_metrics(metrics)?;
+                }
                 let listener = bridge::listen(config).await?;
                 tokio::spawn(signal_handler(listener.halt_token()));
 

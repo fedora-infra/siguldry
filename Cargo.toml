@@ -25,6 +25,8 @@ clap = { version = "4.0", default-features = false }
 criterion = "0.8"
 cryptoki = "0.12"
 hex = "0.4"
+metrics = "0.24.6"
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 openssl = "0.10.81"
 proptest = "1.6"
 pyo3 = "0.30"
