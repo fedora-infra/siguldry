@@ -43,6 +43,29 @@ systemctl enable --now siguldry-bridge.service
 
 The bridge does not store any state.
 
+### Metrics
+
+The bridge can optionally serve [Prometheus](https://prometheus.io/) metrics over HTTP. To enable
+it, add a `metrics` section to `bridge.toml` and restart the service:
+
+```toml
+[metrics]
+http_listener = "[::1]:9000"
+```
+
+The endpoint is unauthenticated plain HTTP. If you listen on an address other than loopback, use a firewall to restrict access to your monitoring system.
+
+| Name | Type | Description |
+|------|------|-------------|
+| `siguldry_bridge_idle_server_connections` | gauge | Server connections waiting to be bridged to a client. |
+| `siguldry_bridge_active_connections` | gauge | Connections currently being bridged. |
+| `siguldry_bridge_client_sent_bytes` | histogram | Bytes sent by the client over a bridged connection. |
+| `siguldry_bridge_server_sent_bytes` | histogram | Bytes sent by the server over a bridged connection. |
+
+The histograms are updated when a bridged connection closes. A connection can carry many requests, so these measure the traffic of a whole connection rather than of a single request.
+
+If `siguldry_bridge_idle_server_connections` stays at zero, new client connections have to wait for a server. Either no server is connected or all of its connections are in use; consider the server's `connection_pool_size` setting in the latter case.
+
 ## Server
 
 The server is composed of several systemd services, a command-line utility called `siguldry-server`,

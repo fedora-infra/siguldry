@@ -2,6 +2,7 @@
 // Copyright (c) Microsoft Corporation.
 
 //! The Siguldry bridge.
+mod metrics_utils;
 
 use std::{fmt::Debug, net::SocketAddr, pin::Pin, str::FromStr, time::Duration};
 
@@ -27,6 +28,9 @@ use crate::{
     protocol::{self, BridgeStatus, ProtocolAck, Role, peer_common_name},
 };
 
+#[cfg(feature = "cli")]
+pub use metrics_utils::init as init_metrics;
+
 type Connection = (SslStream<TcpStream>, SocketAddr);
 
 /// A connection from the client or server which hasn't been bridged.
@@ -43,8 +47,11 @@ impl PendingConnection {
     fn new(connection: Connection, role: Role) -> Self {
         let (mut stream, remote_addr) = connection;
         let (take_tx, take_rx) = oneshot::channel();
+        let idle_guard =
+            matches!(role, Role::Server).then(metrics_utils::GaugeGuard::idle_server_connection);
 
         let connection_watcher = AbortOnDropHandle::new(tokio::spawn(async move {
+            let _idle_guard = idle_guard;
             // At this point we haven't sent the ProtocolAck, so the connection should never receive anything.
             // If it does, or if they disconnect before the connection is claimed, we'll drop the connection.
             let mut unexpected_data = [0_u8; 1];
@@ -104,6 +111,15 @@ pub struct Config {
     pub client_listening_address: SocketAddr,
     /// The TLS credentials for the server and client listeners.
     pub credentials: Credentials,
+    /// Expose Prometheus metrics over HTTP.
+    /// Metrics are disabled unless this is set.
+    pub metrics: Option<Metrics>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Metrics {
+    pub http_listener: SocketAddr,
 }
 
 impl Default for Config {
@@ -118,6 +134,7 @@ impl Default for Config {
                 certificate: "siguldry.bridge.certificate.pem".into(),
                 ca_certificate: "siguldry.ca_certificate.pem".into(),
             },
+            metrics: None,
         }
     }
 }
@@ -402,6 +419,7 @@ async fn bridge(
         server_conn.write_all(ack.as_bytes())
     )?;
     tracing::info!("Bridging new connection");
+    let _active_guard = metrics_utils::GaugeGuard::active_connection();
 
     // Tokio offers a copy_bidirectional function, but for some reason it's causing
     // the connections to end ungracefully. This is a gross manual implementation and
@@ -486,6 +504,8 @@ async fn bridge(
         server_sent_bytes,
         "Connection bridge completed"
     );
+    metrics_utils::client_bytes().record(client_sent_bytes as f64);
+    metrics_utils::server_bytes().record(server_sent_bytes as f64);
 
     Ok(())
 }
@@ -497,7 +517,14 @@ mod tests {
         let example_conf_path =
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("bridge.toml.example");
         let example_conf = std::fs::read_to_string(&example_conf_path)?;
-        toml::de::from_str::<super::Config>(&example_conf)?;
+        let config = toml::de::from_str::<super::Config>(&example_conf)?;
+        assert!(config.metrics.is_none(), "metrics should be opt-in");
+
+        let with_metrics = example_conf
+            .replace("# [metrics]", "[metrics]")
+            .replace("# http_listener", "http_listener");
+        let config = toml::de::from_str::<super::Config>(&with_metrics)?;
+        assert!(config.metrics.is_some());
 
         Ok(())
     }
