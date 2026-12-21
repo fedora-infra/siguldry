@@ -27,7 +27,7 @@ default-features = false
 features = ["tokio", "openssl"]
 
 [dependencies.metrics]
-version = "0.24.6"
+version = "0.25.1"
 
 [dependencies.metrics-exporter-prometheus]
 version = "0.18.3"
