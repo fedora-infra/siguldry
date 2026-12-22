@@ -102,6 +102,9 @@ pub enum ClientError {
     #[error("openssl could not be configured: {0}")]
     Ssl(#[from] openssl::error::ErrorStack),
 
+    #[error("the client is shutting down")]
+    ShuttingDown,
+
     #[error("The bridge or server certificate is not valid")]
     CertificateVerifyFailed,
 
