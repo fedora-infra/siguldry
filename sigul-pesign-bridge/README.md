@@ -116,10 +116,10 @@ ca_certificate = "sigul.ca_certificate.pem"
 # Environment variables set for the service process are passed through to the command. Additionally,
 # the following environment variables are set, which map to the values of the [`Key`] configuration:
 #
-# - `PESIGN_TOKEN_NAME`: the token name passed from the pesign-client to the service
-# - `PESIGN_CERTIFICATE_NAME`: the certificate name passed from the pesign-client to the service
-# - `KEY_NAME`: The name of the key in your signing service
-# - `CERTIFICATE_NAME`: The name of the certificate in your signing service
+# - `PESIGN_TOKEN_NAME`: the `pesign_token_name` setting
+# - `PESIGN_CERTIFICATE_NAME`: the `pesign_certificate_name` setting
+# - `KEY_NAME`: the `signing_key_name` setting
+# - `CERTIFICATE_NAME`: the `signing_certificate_name` setting
 # - `PASSPHRASE_PATH`: Path to a systemd credential you may use to store the secret needed to access
 #   the signing key. Depending on your tooling, this may not be necessary and can be set to anything
 #   in the [`Key`]'s configuration.
@@ -137,33 +137,45 @@ arguments = [
 
 # A list of signing keys available for use.
 #
-# The pesign-client requests a signing key and certificate using the `--token`
-# and `--certificate` arguments respectively. If the pesign-client specifies
-# a pair that isn't present in this configuration file, the request is rejected.
+# Each entry maps what pesign-client asks for to what the request is signed with. For example,
+# with the first entry below, this command:
+#
+#     pesign-client --sign --token="OpenSC Card" --certificate="Signing Cert" ...
+#
+# is signed using the key "signing-key" and its certificate "codesigning". A request with a
+# token and certificate pair that isn't listed here is rejected.
 [[keys]]
-# The name of the key in Sigul.
-key_name = "signing-key"
+# Matched against the pesign-client "--token" argument.
+pesign_token_name = "OpenSC Card"
 
-# The name of the certificate in Sigul.
-certificate_name = "codesigning"
+# Matched against the pesign-client "--certificate" argument.
+pesign_certificate_name = "Signing Cert"
+
+# The name of the key to sign with, as known to Sigul (or your sign command).
+signing_key_name = "signing-key"
+
+# The name of the certificate to sign with, as known to Sigul (or your sign command).
+signing_certificate_name = "codesigning"
 
 # The path to a file containing the Sigul passphrase to access the key.
 #
 # It is expected to be the ID used in the systemd encrypted credential.
 passphrase_path = "sigul.signing-key.passphrase"
 
-# The certificate to validate the PE signature with; this field is optional.
+# A local copy of the signing certificate, used only to check the result; this setting is optional.
 #
 # If set, the service will validate the PE has been signed with the given certificate
 # before returning the signed file to the client. This validation is done with the
 # "sbverify" application, which must be installed to use this option.
-certificate_file = "/path/to/signing/certificate.pem"
+verification_certificate_file = "/path/to/signing/certificate.pem"
 
 
 # Additional signing keys can be specified.
 [[keys]]
-key_name = "other-signing-key"
-certificate_name = "other-codesigning"
+pesign_token_name = "OpenSC Card"
+pesign_certificate_name = "Other Signing Cert"
+signing_key_name = "other-signing-key"
+signing_certificate_name = "other-codesigning"
 passphrase_path = "sigul.other-signing-key.passphrase"
 ```
 
@@ -214,12 +226,13 @@ sudo systemctl enable --now sigul-pesign-bridge.service
 
 ## Signing
 
-With the service running, you can now use it to sign PE files:
+With the service running, you can now use it to sign PE files. The `--token` and `--certificate`
+arguments must match the `pesign_token_name` and `pesign_certificate_name` settings of a configured key:
 
 ```bash
 pesign-client --sign \
-    --token="signing-key" \
-    --certificate="codesigning" \
+    --token="OpenSC Card" \
+    --certificate="Signing Cert" \
     --infile=unsigned-application.efi \
     --outfile=signed-application.efi
 ```

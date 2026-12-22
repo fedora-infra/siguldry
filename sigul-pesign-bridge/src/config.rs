@@ -91,10 +91,10 @@ pub struct Config {
 /// Environment variables set for the service process are passed through to the command. Additionally,
 /// the following environment variables are set, which map to the values of the [`Key`] configuration:
 ///
-/// - `PESIGN_TOKEN_NAME`: the token name passed from the pesign-client to the service
-/// - `PESIGN_CERTIFICATE_NAME`: the certificate name passed from the pesign-client to the service
-/// - `KEY_NAME`: The name of the key in your signing service
-/// - `CERTIFICATE_NAME`: The name of the certificate in your signing service
+/// - `PESIGN_TOKEN_NAME`: the `pesign_token_name` setting
+/// - `PESIGN_CERTIFICATE_NAME`: the `pesign_certificate_name` setting
+/// - `KEY_NAME`: the `signing_key_name` setting
+/// - `CERTIFICATE_NAME`: the `signing_certificate_name` setting
 /// - `PASSPHRASE_PATH`: Path to a systemd credential you may use to store the secret needed to access
 ///   the signing key. Depending on your tooling, this may not be necessary and can be set to anything
 ///   in the [`Key`]'s configuration.
@@ -166,27 +166,24 @@ impl Default for Siguldry {
 
 /// A signing key and certificate pair.
 ///
-/// When the sigul client requests that a PE be signed, it must specify a
-/// signing key and a certificate to use. Additionally, it must provide a
-/// passphrase to use the requested signing key.
+/// The `pesign_*` settings select this key from the `pesign-client` request, the `signing_*`
+/// settings say what to sign with, and `verification_certificate_file` checks the result.
 ///
 /// If the pesign-client requests a signature from a [`Key`] that is not in the
 /// [`Config`], its request is rejected.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Key {
-    /// The token name that pesign-client provides; it will be mapped to the
-    /// `key_name` field when passed to sigul. For example, if pesign-client
-    /// asks for "OpenSC Card" and the key name in Sigul is "fedora-signer",
-    /// set `pesign_token_name` to "OpenSC Card" and `key_name` to "fedora-signer".
+    /// The value `pesign-client` passes as `--token`.
     pub pesign_token_name: String,
-    /// The certificate name that pesign-client provides; it will be mapped to
-    /// the `certificate_name` field just like `pesign_token_name` is mapped.
+    /// The value `pesign-client` passes as `--certificate`.
     pub pesign_certificate_name: String,
-    /// The name of the key in the Sigul server.
-    pub key_name: String,
-    /// The name of the certificate in the Sigul server.
-    pub certificate_name: String,
+    /// The name of the key to sign with. Formerly `key_name`
+    #[serde(alias = "key_name")]
+    pub signing_key_name: String,
+    /// The name of the certificate to sign with. Formerly `certificate_name`
+    #[serde(alias = "certificate_name")]
+    pub signing_certificate_name: String,
     /// The systemd credential ID containing the passphrase.
     ///
     /// The passphrase inside the file must be entirely on the first line of
@@ -197,13 +194,10 @@ pub struct Key {
     /// systemd-ask-password | systemd-creds encrypt - /etc/credstore.encrypted/sigul.key.phrase
     /// ```
     pub passphrase_path: PathBuf,
-    /// If set, the service will validate the PE has been signed with the given
-    /// certificate before returning the signed file to the client.
-    ///
-    /// This validation is done with the `sbverify` application, which must be
-    /// installed to use this option. This is optional, and if unset, no signature
-    /// validation is performed before passing the result back to the pesign-client.
-    pub certificate_file: Option<PathBuf>,
+    /// If set, the signed PE is verified against this certificate file with `sbverify`
+    /// before it is returned to the client. Formerly `certificate_file`.
+    #[serde(alias = "certificate_file")]
+    pub verification_certificate_file: Option<PathBuf>,
 }
 
 impl Default for Key {
@@ -211,10 +205,10 @@ impl Default for Key {
         Self {
             pesign_token_name: "OpenSC Card".to_string(),
             pesign_certificate_name: "some-signing-certificate".to_string(),
-            key_name: "signing-key".to_string(),
-            certificate_name: "codesigning".to_string(),
+            signing_key_name: "signing-key".to_string(),
+            signing_certificate_name: "codesigning".to_string(),
             passphrase_path: PathBuf::from("sigul.signing-key-passphrase"),
-            certificate_file: None,
+            verification_certificate_file: None,
         }
     }
 }
@@ -250,14 +244,13 @@ impl Config {
     /// If the referenced files don't exist, an error is returned.
     #[doc(hidden)]
     pub fn fix_credentials(&mut self, credentials_dir: &std::path::Path) -> anyhow::Result<()> {
-        self
-            .keys
+        self.keys
             .iter_mut()
             .map(|key| {
                 if key.passphrase_path.is_absolute() {
                     tracing::warn!(
                         passphrase_path = key.passphrase_path.display().to_string(),
-                        key_name = key.key_name,
+                        signing_key_name = key.signing_key_name,
                         "Path to passphrase file is absolute; consider using systemd credentials"
                     );
                 } else {
@@ -271,18 +264,27 @@ impl Config {
                     key.passphrase_path = passphrase_path;
                 }
 
-                if let Some(ca_cert) = &key.certificate_file  && !ca_cert.is_absolute() {
-                        let absolute_ca_cert = credentials_dir.join(ca_cert);
-                        if !absolute_ca_cert.exists() {
-                            tracing::error!(key.key_name, ?key.certificate_file, "CA file is not an absolute path and isn't in the credentials directory");
-                            return Err(anyhow::anyhow!("CA file '{}' is missing", ca_cert.display()));
-                        }
-                        key.certificate_file = Some(absolute_ca_cert);
-
+                if let Some(ca_cert) = &key.verification_certificate_file
+                    && !ca_cert.is_absolute()
+                {
+                    let absolute_ca_cert = credentials_dir.join(ca_cert);
+                    if !absolute_ca_cert.exists() {
+                        tracing::error!(
+                            key.signing_key_name,
+                            ?key.verification_certificate_file,
+                            "CA file is not an absolute path and isn't in the credentials directory"
+                        );
+                        return Err(anyhow::anyhow!(
+                            "CA file '{}' is missing",
+                            ca_cert.display()
+                        ));
+                    }
+                    key.verification_certificate_file = Some(absolute_ca_cert);
                 }
 
                 Ok(())
-            }).collect::<Result<Vec<_>, _>>()?;
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         #[cfg(feature = "sigul-client")]
         {
@@ -332,7 +334,7 @@ impl Config {
     pub fn validate(&self) -> anyhow::Result<()> {
         self.keys
             .iter()
-            .filter_map(|key| key.certificate_file.as_ref())
+            .filter_map(|key| key.verification_certificate_file.as_ref())
             .map(|certificate_file| {
                 if !certificate_file.exists() {
                     Err(anyhow::anyhow!(
@@ -345,7 +347,11 @@ impl Config {
             })
             .collect::<Result<Vec<_>, anyhow::Error>>()?;
 
-        if self.keys.iter().any(|key| key.certificate_file.is_some()) {
+        if self
+            .keys
+            .iter()
+            .any(|key| key.verification_certificate_file.is_some())
+        {
             let mut command = std::process::Command::new("sbverify");
             command.arg("--help");
             let output = command.output()?;
@@ -582,6 +588,61 @@ passphrase_path = "sigul.signing-key-passphrase"
         let config = super::load(config_file.path().as_str()?)?;
         let expected_acls = vec!["user:kojibuilder:rwx", "user:nobody:r"];
         assert_eq!(config.socket_acl, expected_acls);
+
+        Ok(())
+    }
+
+    fn config_with_key(key_settings: &str) -> anyhow::Result<super::Config> {
+        let mut config = toml::to_string(&super::Config::default())?;
+        config.truncate(config.find("[[keys]]").expect("the default has a key"));
+        config.push_str("[[keys]]\n");
+        config.push_str("pesign_token_name = \"token\"\n");
+        config.push_str("pesign_certificate_name = \"certificate\"\n");
+        config.push_str("passphrase_path = \"passphrase\"\n");
+        config.push_str(key_settings);
+        Ok(toml::from_str(&config)?)
+    }
+
+    #[test]
+    fn previous_key_setting_names_are_accepted() -> anyhow::Result<()> {
+        let config = config_with_key(
+            "key_name = \"key\"\ncertificate_name = \"cert\"\ncertificate_file = \"/cert.pem\"\n",
+        )?;
+
+        let key = config.keys.first().expect("a key was configured");
+        assert_eq!(key.signing_key_name, "key");
+        assert_eq!(key.signing_certificate_name, "cert");
+        assert_eq!(
+            key.verification_certificate_file.as_deref(),
+            Some(std::path::Path::new("/cert.pem"))
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn previous_and_current_key_setting_names_conflict() {
+        let result = config_with_key(
+            "key_name = \"key\"\nsigning_key_name = \"key\"\nsigning_certificate_name = \"cert\"\n",
+        );
+
+        assert!(result.is_err_and(|error| format!("{error:?}").contains("duplicate field")));
+    }
+
+    #[cfg(feature = "sigul-client")]
+    #[test]
+    fn documented_examples_load() -> anyhow::Result<()> {
+        let example = include_str!("../config.toml.example");
+        let readme = include_str!("../README.md")
+            .split_once("```toml\n")
+            .and_then(|(_, rest)| rest.split_once("\n```"))
+            .map(|(block, _)| block)
+            .expect("the README has a TOML example");
+
+        for documented in [example, readme] {
+            let config: super::Config = toml::from_str(documented)?;
+            assert_eq!(config.keys.len(), 2);
+        }
 
         Ok(())
     }
