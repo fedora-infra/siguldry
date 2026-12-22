@@ -25,6 +25,7 @@ use tracing::instrument;
 use crate::protocol::{Key, Signature};
 use crate::{
     client::Client,
+    error::ClientError,
     ipc_common::IpcClient,
     protocol::{self, DigestAlgorithm},
 };
@@ -97,6 +98,7 @@ pub async fn proxy<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     mut responses: W,
 ) -> anyhow::Result<()> {
     tracing::info!("Handling requests");
+    let client = client.with_halt_token(halt_token.clone());
     let mut requests = BufReader::new(requests).lines();
 
     let mut ipc_header: Option<IpcHeader> = None;
@@ -138,26 +140,13 @@ pub async fn proxy<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         };
 
         let response = match serde_json::from_str::<Request>(&line) {
-            Ok(request) => match request {
-                Request::ListKeys {} => {
-                    let keys = client.list_keys().await?;
-                    Response::ListKeys { keys }
+            Ok(request) => match handle_request(&client, request).await {
+                Ok(response) => response,
+                Err(ClientError::ShuttingDown) => {
+                    tracing::info!("proxy halted while retrying a request; shutting down");
+                    break Ok(());
                 }
-                Request::Unlock { key, password } => {
-                    client.unlock(key, password).await?;
-                    Response::Unlock {}
-                }
-                Request::IsUnlocked { key } => Response::IsUnlocked {
-                    unlocked: client.is_unlocked(key).await,
-                },
-                Request::Sign {
-                    key,
-                    algorithm,
-                    digest,
-                } => {
-                    let signature = client.sign(key, algorithm, digest).await?;
-                    Response::Sign { signature }
-                }
+                Err(error) => return Err(error.into()),
             },
             Err(error) => {
                 match error.classify() {
@@ -193,6 +182,28 @@ pub async fn proxy<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     tracing::trace!("Shutdown of client completed");
 
     result
+}
+
+async fn handle_request(client: &Client, request: Request) -> Result<Response, ClientError> {
+    Ok(match request {
+        Request::ListKeys {} => Response::ListKeys {
+            keys: client.list_keys().await?,
+        },
+        Request::Unlock { key, password } => {
+            client.unlock(key, password).await?;
+            Response::Unlock {}
+        }
+        Request::IsUnlocked { key } => Response::IsUnlocked {
+            unlocked: client.is_unlocked(key).await,
+        },
+        Request::Sign {
+            key,
+            algorithm,
+            digest,
+        } => Response::Sign {
+            signature: client.sign(key, algorithm, digest).await?,
+        },
+    })
 }
 
 /// A client that proxies requests to the Siguldry server over a local Unix socket.

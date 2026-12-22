@@ -8,6 +8,7 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::sync::Mutex;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 use crate::error::ConnectionError;
 use crate::protocol::DigestAlgorithm;
@@ -25,6 +26,8 @@ mod proxy;
 pub use config::{Config, Key};
 pub use proxy::{ProxyClient, proxy};
 
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+
 /// A siguldry client.
 #[derive(Clone, Debug)]
 pub struct Client {
@@ -34,6 +37,7 @@ pub struct Client {
     // unlocked manually via the Client::unlock call.
     keys: Arc<Mutex<Vec<Key>>>,
     inner: Arc<Mutex<Option<inner::Client>>>,
+    halt_token: CancellationToken,
 }
 
 impl Client {
@@ -87,7 +91,18 @@ impl Client {
             keys: Arc::new(Mutex::new(keys)),
             activity_tx,
             inner,
+            halt_token: CancellationToken::new(),
         })
+    }
+    pub fn with_halt_token(mut self, halt_token: CancellationToken) -> Self {
+        self.halt_token = halt_token;
+        self
+    }
+    async fn retry_delay(&self) {
+        tokio::select! {
+            _ = self.halt_token.cancelled() => {}
+            _ = tokio::time::sleep(RETRY_DELAY) => {}
+        }
     }
 
     /// Get the current client configuration
@@ -98,7 +113,14 @@ impl Client {
     // Send a request to the server, retrying if the connection fails.
     async fn reconnecting_send(&self, request: Request) -> Result<protocol::Response, ClientError> {
         let request_timeout = Duration::from_secs(self.config.request_timeout.get());
+        let mut retrying = false;
         loop {
+            if retrying && self.halt_token.is_cancelled() {
+                tracing::info!("Shutting down; not retrying the request");
+                return Err(ClientError::ShuttingDown);
+            }
+            retrying = true;
+
             let mut service_lock = self.inner.lock().await;
             self.activity_tx.send_replace(Instant::now());
             let response = if let Some(mut service) = service_lock.take() {
@@ -112,7 +134,7 @@ impl Client {
                             ?error,
                             "An error occurred while sending request; retrying..."
                         );
-                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        self.retry_delay().await;
                         None
                     }
                     Err(_timeout_err) => {
@@ -169,11 +191,11 @@ impl Client {
                         }
 
                         // If it didn't match a fatal TLS error above, just try again.
-                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        self.retry_delay().await;
                     }
                     Err(error) => {
                         tracing::warn!(?error, "Connection to server failed; retrying...");
-                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        self.retry_delay().await;
                     }
                 }
                 None
@@ -193,7 +215,7 @@ impl Client {
                     ),
                 };
                 self.inner.lock().await.take();
-                tokio::time::sleep(Duration::from_secs(3)).await;
+                self.retry_delay().await;
             }
         }
     }
@@ -271,7 +293,7 @@ impl Client {
                         ?error,
                         "An error occurred while sending request; retrying..."
                     );
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    self.retry_delay().await;
                     return Ok(None);
                 }
                 Err(_timeout_err) => {
