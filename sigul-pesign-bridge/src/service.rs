@@ -382,8 +382,8 @@ async fn get_files_from_conn(connection: UnixStream) -> anyhow::Result<(UnixStre
 ///     --outfile="README.md.signed"
 ///
 /// In this example, the service configuration must contain a [`Key`] with
-/// `key_name = "my token"` and `certificate_name = "my certificate"` or it will
-/// respond to the client request with a failure.
+/// `pesign_token_name = "my token"` and `pesign_certificate_name = "my certificate"`
+/// or it will respond to the client request with a failure.
 #[instrument(skip_all, ret)]
 async fn sign_attached_with_filetype(
     context: &super::Context,
@@ -475,8 +475,8 @@ async fn sign_attached_with_filetype(
                         .current_dir(command_dir.path())
                         .env("PESIGN_TOKEN_NAME", &key.pesign_token_name)
                         .env("PESIGN_CERTIFICATE_NAME", &key.pesign_certificate_name)
-                        .env("KEY_NAME", &key.key_name)
-                        .env("CERTIFICATE_NAME", &key.certificate_name)
+                        .env("KEY_NAME", &key.signing_key_name)
+                        .env("CERTIFICATE_NAME", &key.signing_certificate_name)
                         .env("PASSPHRASE_PATH", &key.passphrase_path)
                         .args(&sign_command.arguments);
 
@@ -504,8 +504,8 @@ async fn sign_attached_with_filetype(
                         tracing::warn!(
                             %key.pesign_token_name,
                             %key.pesign_certificate_name,
-                            %key.key_name,
-                            %key.certificate_name,
+                            %key.signing_key_name,
+                            %key.signing_certificate_name,
                             ?exit_code,
                             "Sign command failed"
                         );
@@ -533,8 +533,8 @@ async fn sign_attached_with_filetype(
                                 input_stream,
                                 output_stream,
                                 key.passphrase_path.as_path().try_into()?,
-                                key.key_name.clone(),
-                                key.certificate_name.clone(),
+                                key.signing_key_name.clone(),
+                                key.signing_certificate_name.clone(),
                             )
                             .await?;
 
@@ -565,7 +565,7 @@ async fn sign_attached_with_filetype(
         }
     }
 
-    if let Some(signing_cert) = &key.certificate_file {
+    if let Some(signing_cert) = &key.verification_certificate_file {
         tracing::info!("Certificate file is provided for this key; validating with 'sbverify'");
         let mut command = tokio::process::Command::new("sbverify");
         command

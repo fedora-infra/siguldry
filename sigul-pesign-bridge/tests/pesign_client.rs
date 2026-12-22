@@ -156,8 +156,8 @@ fn signing_times_out() -> Result<()> {
                 [[keys]]
                 pesign_token_name = "OpenSC Card"
                 pesign_certificate_name = "whatever pesign asked for"
-                key_name = "Sigul HSM Key"
-                certificate_name = "Secure Boot Code Signing Certificate"
+                signing_key_name = "Sigul HSM Key"
+                signing_certificate_name = "Secure Boot Code Signing Certificate"
                 passphrase_path = "sigul.signing-key-passphrase"
             "#,
             server_address.port()
@@ -222,8 +222,8 @@ fn signing_hangs_up() -> Result<()> {
                 [[keys]]
                 pesign_token_name = "OpenSC Card"
                 pesign_certificate_name = "whatever pesign asked for"
-                key_name = "Sigul HSM Key"
-                certificate_name = "Secure Boot Code Signing Certificate"
+                signing_key_name = "Sigul HSM Key"
+                signing_certificate_name = "Secure Boot Code Signing Certificate"
                 passphrase_path = "sigul.signing-key-passphrase"
             "#,
             server_address.port()
@@ -416,9 +416,9 @@ fn sign_command_signs_attached() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
-            certificate_file: Some(signing_key.certificate.clone()),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
+            verification_certificate_file: Some(signing_key.certificate.clone()),
             ..Key::default()
         }],
         ..Config::default()
@@ -487,8 +487,8 @@ fn sign_command_receives_environment_and_arguments() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
             ..Key::default()
         }],
         ..Config::default()
@@ -522,8 +522,8 @@ fn sign_command_receives_environment_and_arguments() -> Result<()> {
             "{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
             key.pesign_token_name,
             key.pesign_certificate_name,
-            key.key_name,
-            key.certificate_name,
+            key.signing_key_name,
+            key.signing_certificate_name,
             passphrase_path.display(),
             "trace",
             "argument with spaces and $variables aren't expanded",
@@ -549,8 +549,8 @@ fn sign_command_nonzero_exit_fails() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
             ..Key::default()
         }],
         ..Config::default()
@@ -596,8 +596,8 @@ fn sign_command_without_signed_file_fails() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
             ..Key::default()
         }],
         ..Config::default()
@@ -645,8 +645,8 @@ fn sign_command_spawn_failure() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
             ..Key::default()
         }],
         ..Config::default()
@@ -692,8 +692,8 @@ fn sign_command_times_out() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
             ..Key::default()
         }],
         ..Config::default()
@@ -764,8 +764,8 @@ fn sign_command_retry_starts_clean() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
             ..Key::default()
         }],
         ..Config::default()
@@ -813,9 +813,9 @@ fn sign_command_invalid_signature_fails() -> Result<()> {
         }),
         keys: vec![Key {
             pesign_certificate_name: "whatever pesign asked for".to_string(),
-            key_name: "External signing key".to_string(),
-            certificate_name: "External signing certificate".to_string(),
-            certificate_file: Some(signing_key.certificate),
+            signing_key_name: "External signing key".to_string(),
+            signing_certificate_name: "External signing certificate".to_string(),
+            verification_certificate_file: Some(signing_key.certificate),
             ..Key::default()
         }],
         ..Config::default()
