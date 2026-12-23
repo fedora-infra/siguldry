@@ -7,7 +7,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::{EnvFilter, fmt::format::FmtSpan, layer::SubscriberExt};
 
-use sigul_pesign_bridge::{cli, listen};
+use sigul_pesign_bridge::{cli, config, listen};
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), anyhow::Error> {
@@ -33,12 +33,16 @@ async fn main() -> Result<(), anyhow::Error> {
     let halt_token = CancellationToken::new();
     tokio::spawn(signal_handler(halt_token.clone()));
 
+    let mut config = match opts.config {
+        Some(config) => config,
+        None => config::load_default()?,
+    };
+
     match opts.command {
         cli::Command::Listen {
             runtime_directory,
             credentials_directory,
         } => {
-            let mut config = opts.config.unwrap_or_default();
             config.fix_credentials(&credentials_directory)?;
             config.validate()?;
             let context = sigul_pesign_bridge::Context::new(config, runtime_directory)?;
@@ -48,7 +52,6 @@ async fn main() -> Result<(), anyhow::Error> {
         cli::Command::Config {
             credentials_directory,
         } => {
-            let mut config = opts.config.unwrap_or_default();
             println!("{config}");
             let _ = config.fix_credentials(&credentials_directory);
             let _ = config.validate().inspect_err(|e| eprintln!("The configuration format is correct, but contain options which may be invalid: {e:?}")
