@@ -203,8 +203,13 @@ should have names that start with `sigul.` as the systemd unit will automaticall
 starting with that prefix.
 
 Now that the secrets are prepared, place your TOML configuration at
-`/etc/sigul-pesign-bridge/config.toml`, which is the default set in the systemd
-unit file.
+`/etc/sigul-pesign-bridge/config.toml`. This is the default configuration
+location used by both the CLI and the systemd service.
+
+You can override the configuration path using the `--config` option or
+the `SIGUL_PESIGN_BRIDGE_CONFIG` environment variable. If neither is
+provided and the default configuration file does not exist, the CLI
+emits a warning and uses the built-in defaults.
 
 Finally, start the service:
 

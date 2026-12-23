@@ -22,8 +22,9 @@ use crate::config::{self, Config};
 pub struct Cli {
     /// Path to the configuration file.
     ///
-    /// If no path is provided, the defaults are used. To view the service
-    /// defaults, run the `config` subcommand.
+    /// If no path is provided, `/etc/sigul-pesign-bridge/config.toml` is used.
+    /// If that file does not exist, a warning is emitted and the built-in
+    /// defaults are used.
     #[arg(long, short, env = "SIGUL_PESIGN_BRIDGE_CONFIG", value_parser = config::load)]
     pub config: Option<Config>,
     /// A set of one or more comma-separated directives to filter logs.
@@ -85,8 +86,7 @@ pub enum Command {
     },
     /// Print the current service configuration to standard output.
     ///
-    /// If no config file is provided, the defaults are printed. For complete
-    /// details on each configuration option, refer to the the documentation.
+    /// For complete details on each configuration option, refer to the documentation.
     Config {
         /// The directory containing the service's secrets.
         ///

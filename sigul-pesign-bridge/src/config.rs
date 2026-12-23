@@ -3,8 +3,13 @@
 
 //! The configuration format for `sigul-pesign-bridge`.
 //!
-//! Configuration is provided via a command-line argument or environment
-//! variable (`SIGUL_PESIGN_BRIDGE_CONFIG`). The configuration should be in TOML format.
+//! Configuration is loaded from `/etc/sigul-pesign-bridge/config.toml` by default.
+//! The configuration path can be overridden using the `--config` command-line
+//! option or the `SIGUL_PESIGN_BRIDGE_CONFIG` environment variable.
+//! If neither is provided and the default configuration file does not exist,
+//! a warning is emitted and the built-in defaults are used.
+//!
+//! The configuration should be in TOML format.
 //!
 //! The [`Config`] has several top-level settings, as well as a list of one or
 //! more signing [`Key`] settings.
@@ -386,6 +391,8 @@ impl Default for Config {
     }
 }
 
+const DEFAULT_CONFIG_PATH: &str = "/etc/sigul-pesign-bridge/config.toml";
+
 pub(crate) fn load(path: &str) -> anyhow::Result<Config> {
     let config = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read from path {path:?}"))?;
@@ -396,6 +403,30 @@ pub(crate) fn load(path: &str) -> anyhow::Result<Config> {
             eprintln!("Example config file:\n\n{}", Config::default());
         })
         .context("configuration file is invalid")
+}
+
+/// Load the default configuration file, falling back to built-in
+/// defaults if the file does not exist.
+pub fn load_default() -> anyhow::Result<Config> {
+    load_or_default(DEFAULT_CONFIG_PATH)
+}
+
+fn load_or_default(path: &str) -> anyhow::Result<Config> {
+    match load(path) {
+        Ok(config) => Ok(config),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            tracing::warn!(
+                path = path,
+                "Configuration file not found; using built-in defaults"
+            );
+            Ok(Config::default())
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -582,6 +613,52 @@ passphrase_path = "sigul.signing-key-passphrase"
         let config = super::load(config_file.path().as_str()?)?;
         let expected_acls = vec!["user:kojibuilder:rwx", "user:nobody:r"];
         assert_eq!(config.socket_acl, expected_acls);
+
+        Ok(())
+    }
+
+    #[test]
+    fn load_default_config_missing() -> anyhow::Result<()> {
+        let temp_dir = tempfile::tempdir()?;
+        let path = temp_dir.path().join("config.toml");
+
+        let config = super::load_or_default(path.as_str()?)?;
+
+        assert_eq!(
+            config.total_request_timeout_secs,
+            super::Config::default().total_request_timeout_secs
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn load_default_config_exists() -> anyhow::Result<()> {
+        let config_file = tempfile::NamedTempFile::new()?;
+
+        let expected = super::Config {
+            total_request_timeout_secs: std::num::NonZeroU64::new(321).unwrap(),
+            ..super::Config::default()
+        };
+
+        std::fs::write(config_file.path(), toml::to_string(&expected)?)?;
+
+        let config = super::load_or_default(config_file.path().as_str()?)?;
+
+        assert_eq!(
+            config.total_request_timeout_secs,
+            expected.total_request_timeout_secs
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn load_default_config_invalid() -> anyhow::Result<()> {
+        let config_file = tempfile::NamedTempFile::new()?;
+        std::fs::write(config_file.path(), "total_request_timeout_secs = invalid")?;
+
+        let result = super::load_or_default(config_file.path().as_str()?);
+        assert!(result.is_err_and(|error| error.is::<toml::de::Error>()));
 
         Ok(())
     }
