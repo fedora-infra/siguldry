@@ -11,7 +11,8 @@
 //! server is NOT stable and no tooling should interact with the
 //! service provided by [`proxy`] except via [`ProxyClient`].
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -25,7 +26,7 @@ use tracing::instrument;
 use crate::protocol::{Key, Signature};
 use crate::{
     client::Client,
-    ipc_common::IpcClient,
+    ipc_common::{IpcClient, is_connection_limit},
     protocol::{self, DigestAlgorithm},
 };
 
@@ -195,6 +196,61 @@ pub async fn proxy<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     result
 }
 
+/// How long [`ProxyClient::new`] keeps retrying a proxy that isn't accepting connections
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_CONNECT_BACKOFF: Duration = Duration::from_secs(2);
+
+/// Connect to the proxy and exchange IPC versions
+async fn handshake(socket_path: &Path) -> anyhow::Result<(IpcClient, serde_json::Value)> {
+    let mut client = IpcClient::new(socket_path)
+        .await
+        .context("Failed to create proxy client")?;
+    let server_ipc_version = client
+        .request(&IpcHeader::new())
+        .await
+        .context("Failed to request IPC version")?;
+    Ok((client, server_ipc_version))
+}
+
+/// Connect to the proxy, backing off while it isn't accepting connections
+async fn connect_with_backoff(
+    socket_path: &Path,
+    timeout: Duration,
+) -> anyhow::Result<(IpcClient, serde_json::Value)> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut delay = Duration::from_millis(50);
+    let mut attempts = 0_u32;
+    loop {
+        attempts += 1;
+        let error = match handshake(socket_path).await {
+            Ok(connected) => return Ok(connected),
+            Err(error) if is_connection_limit(&error) => error,
+            Err(error) => return Err(error),
+        };
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(error.context(format!(
+                "The siguldry client proxy at {} did not accept a connection after {attempts} \
+                 attempts over {} seconds. It has probably reached the MaxConnections limit of \
+                 its systemd socket unit (look for \"Too many incoming connections\" in the \
+                 journal), or its service is failing to start",
+                socket_path.display(),
+                timeout.as_secs(),
+            )));
+        }
+        tracing::warn!(
+            ?error,
+            attempts,
+            retry_in = ?delay.min(remaining),
+            "The siguldry client proxy is not accepting connections; it may have reached its \
+             connection limit. Backing off before retrying"
+        );
+        tokio::time::sleep(delay.min(remaining)).await;
+        delay = (delay * 2).min(MAX_CONNECT_BACKOFF);
+    }
+}
+
 /// A client that proxies requests to the Siguldry server over a local Unix socket.
 ///
 /// In cases where you wish to separate access to certificates used to authenticate
@@ -208,6 +264,7 @@ pub async fn proxy<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 pub struct ProxyClient {
     rt_thread: std::thread::JoinHandle<anyhow::Result<()>>,
     request_tx: UnboundedSender<ChannelRequest>,
+    connect_error: Arc<OnceLock<String>>,
 }
 
 type ChannelRequest = (Request, oneshot::Sender<anyhow::Result<Response>>);
@@ -215,6 +272,13 @@ type ChannelRequest = (Request, oneshot::Sender<anyhow::Result<Response>>);
 impl ProxyClient {
     #[instrument]
     pub fn new(socket_path: PathBuf) -> anyhow::Result<Self> {
+        Self::with_connect_timeout(socket_path, DEFAULT_CONNECT_TIMEOUT)
+    }
+    #[instrument]
+    pub fn with_connect_timeout(
+        socket_path: PathBuf,
+        connect_timeout: Duration,
+    ) -> anyhow::Result<Self> {
         let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel::<ChannelRequest>();
 
         // Fail quickly if the socket doesn't exist. The connection would also fail,
@@ -226,6 +290,8 @@ impl ProxyClient {
             ));
         }
 
+        let connect_error = Arc::new(OnceLock::new());
+        let thread_connect_error = Arc::clone(&connect_error);
         let rt_thread = std::thread::Builder::new()
             .name("proxy-client-rt".to_string())
             .spawn(move || {
@@ -233,16 +299,15 @@ impl ProxyClient {
                     .enable_all()
                     .build()?;
                 runtime.block_on(async move {
-                    let mut client = IpcClient::new(&socket_path)
-                        .await
-                        .context("Failed to create proxy client")?;
+                    let (mut client, server_ipc_version) =
+                        match connect_with_backoff(&socket_path, connect_timeout).await {
+                            Ok(connected) => connected,
+                            Err(error) => {
+                                let _ = thread_connect_error.set(format!("{error:#}"));
+                                return Err(error);
+                            }
+                        };
                     tracing::info!(?socket_path, "Proxy client connected");
-                    // In the future when an version bump occurs we can use this to decide what to send
-                    // and what to expect in response.
-                    let server_ipc_version = client
-                        .request(&IpcHeader::new())
-                        .await
-                        .context("Failed to request IPC version")?;
                     tracing::debug!(?server_ipc_version, "Server IPC header received");
                     while let Some((request, response_tx)) = request_rx.recv().await {
                         let response = client.request(&request).await.and_then(|v| {
@@ -264,7 +329,15 @@ impl ProxyClient {
         Ok(Self {
             rt_thread,
             request_tx,
+            connect_error,
         })
+    }
+
+    fn closed_error(&self) -> anyhow::Error {
+        match self.connect_error.get() {
+            Some(reason) => anyhow::anyhow!("{reason}"),
+            None => anyhow::anyhow!("The connection to the siguldry client proxy was closed"),
+        }
     }
 
     pub fn shutdown(self) -> anyhow::Result<()> {
@@ -278,10 +351,10 @@ impl ProxyClient {
         let (response_tx, response_rx) = oneshot::channel();
         self.request_tx
             .send((request, response_tx))
-            .context("Failed to send request to the siguldry client proxy")?;
+            .map_err(|_| self.closed_error())?;
         let response = response_rx
             .blocking_recv()
-            .context("Client proxy connection is dead")?
+            .map_err(|_| self.closed_error())?
             .context("Client proxy request failed")?;
 
         Ok(response)
@@ -344,5 +417,82 @@ impl ProxyClient {
             Response::Sign { signature } => Ok(signature),
             unexpected => Err(anyhow::anyhow!("Unexpected response: {:?}", unexpected)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    fn serve_handshake(stream: UnixStream) {
+        let mut reader = BufReader::new(&stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        (&stream).write_all(b"{\"version\":1}\n").unwrap();
+        while reader.read_line(&mut line).unwrap() != 0 {}
+    }
+
+    #[test]
+    fn retries_when_connections_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let count = accepted.clone();
+        let server = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                if count.fetch_add(1, Ordering::SeqCst) < 3 {
+                    drop(stream);
+                } else {
+                    serve_handshake(stream);
+                    break;
+                }
+            }
+        });
+
+        let client = ProxyClient::with_connect_timeout(path, Duration::from_secs(10)).unwrap();
+        client.shutdown().unwrap();
+        server.join().unwrap();
+        assert_eq!(4, accepted.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn retries_when_connection_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        let server_path = path.clone();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(&server_path).unwrap();
+            let listener = UnixListener::bind(&server_path).unwrap();
+            serve_handshake(listener.accept().unwrap().0);
+        });
+
+        let client = ProxyClient::with_connect_timeout(path, Duration::from_secs(10)).unwrap();
+        client.shutdown().unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn gives_up_with_an_error_naming_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy.sock");
+        drop(UnixListener::bind(&path).unwrap());
+
+        let mut client =
+            ProxyClient::with_connect_timeout(path, Duration::from_millis(300)).unwrap();
+        let error = client
+            .list_keys()
+            .expect_err("nothing is accepting connections");
+        let message = format!("{error:#}");
+        assert!(message.contains("MaxConnections"), "{message}");
+        assert!(message.contains("refused"), "{message}");
     }
 }

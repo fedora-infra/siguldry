@@ -16,6 +16,9 @@ Units may need to be granted access to additional directories or devices. The de
 
 Socket units may need their `MaxConnections` settings raised, depending on how many concurrent requests are allowed.
 
+When a socket reaches `MaxConnections`, systemd drops new connections and logs `Too many incoming connections`.
+Clients of the proxy sockets, such as the PKCS #11 module, wait and retry for up to 30 seconds before failing with an error that names this limit.
+
 ## systemd-creds
 
 None of the configuration files contain any secrets directly. All secrets are provided via file

@@ -5,12 +5,36 @@
 //!
 //! This is primarily used in combination with systemd socket activation.
 
+use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines, ReadHalf, WriteHalf};
 use tokio::net::UnixStream;
 use tracing::{Level, instrument};
+
+/// The IPC server closed the connection without responding
+#[derive(Debug, thiserror::Error)]
+#[error("Unexpected EOF from IPC server")]
+pub struct ConnectionClosed;
+
+/// Returns true if the error suggests the IPC server's socket is not accepting connections
+pub fn is_connection_limit(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<ConnectionClosed>().is_some()
+            || cause.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                matches!(
+                    error.kind(),
+                    ErrorKind::ConnectionRefused
+                        | ErrorKind::WouldBlock
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof
+                )
+            })
+    })
+}
 
 pub struct IpcClient {
     writer: WriteHalf<UnixStream>,
@@ -51,14 +75,44 @@ impl IpcClient {
         match self.reader.next_line().await {
             Ok(Some(response)) => serde_json::from_str(&response)
                 .map_err(|error| anyhow::anyhow!("Failed to deserialize response: {error:?}")),
-            Ok(None) => Err(anyhow::anyhow!("Unexpected EOF from IPC server")),
-            Err(error) => Err(anyhow::anyhow!(
-                "Unexpected error reading from IPC server: {error:?}"
-            )),
+            Ok(None) => Err(ConnectionClosed.into()),
+            Err(error) => {
+                Err(anyhow::Error::new(error).context("Unexpected error reading from IPC server"))
+            }
         }
     }
 
     pub async fn shutdown(mut self) -> std::io::Result<()> {
         self.writer.shutdown().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connection_limit_errors() {
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::WouldBlock,
+            ErrorKind::ConnectionReset,
+            ErrorKind::BrokenPipe,
+        ] {
+            let error = anyhow::Error::new(std::io::Error::from(kind)).context("connecting");
+            assert!(is_connection_limit(&error), "{kind:?}");
+        }
+        assert!(is_connection_limit(
+            &anyhow::Error::new(ConnectionClosed).context("handshake")
+        ));
+    }
+
+    #[test]
+    fn other_errors_are_not_connection_limits() {
+        for kind in [ErrorKind::NotFound, ErrorKind::PermissionDenied] {
+            let error = anyhow::Error::new(std::io::Error::from(kind)).context("connecting");
+            assert!(!is_connection_limit(&error), "{kind:?}");
+        }
+        assert!(!is_connection_limit(&anyhow::anyhow!("bad JSON")));
     }
 }
