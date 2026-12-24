@@ -1212,6 +1212,31 @@ async fn user_without_access_cannot_sign() -> anyhow::Result<()> {
     instance.halt().await?;
     Ok(())
 }
+#[tokio::test]
+#[tracing_test::traced_test]
+async fn unregistered_user_is_rejected() -> anyhow::Result<()> {
+    let instance = InstanceBuilder::new()
+        .with_unregistered_user("not-registered")
+        .build()
+        .await?;
+    let client = instance.additional_users.get("not-registered").unwrap();
+
+    for _ in 0..2 {
+        let result = tokio::time::timeout(Duration::from_secs(10), client.who_am_i()).await?;
+        match result {
+            Err(ClientError::Server(ServerError::NoSuchUser(name))) => {
+                assert_eq!("not-registered", name);
+            }
+            other => panic!("Expected a NoSuchUser error, got {other:?}"),
+        }
+    }
+    assert!(logs_contain("there is no user with that name"));
+
+    assert_eq!("siguldry-client", instance.client.who_am_i().await?);
+
+    instance.halt().await?;
+    Ok(())
+}
 
 #[tokio::test]
 #[tracing_test::traced_test]

@@ -762,7 +762,9 @@ impl std::fmt::Display for DigestAlgorithm {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ServerError {
-    #[error("The user '{0}' does not exist in the database")]
+    #[error(
+        "The server has no user named '{0}'; an administrator must add it before it can make requests"
+    )]
     NoSuchUser(String),
 
     #[error("The requested operation requires administrator privileges")]

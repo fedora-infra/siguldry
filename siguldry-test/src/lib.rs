@@ -236,6 +236,7 @@ pub struct InstanceBuilder {
     with_client_proxy: bool,
     with_sigul_import: Option<String>,
     additional_users: Vec<(String, bool)>,
+    unregistered_users: Vec<String>,
     /// Time before the server shuts down an idle client connection
     idle_client_timeout: Option<NonZeroU64>,
     connection_watchdog_timeout: Option<NonZeroU64>,
@@ -250,6 +251,12 @@ impl InstanceBuilder {
 
     pub fn with_additional_user(mut self, username: &str, grant_keys: bool) -> Self {
         self.additional_users.push((username.into(), grant_keys));
+        self
+    }
+
+    /// Add a user with valid credentials, but don't register it with the server
+    pub fn with_unregistered_user(mut self, username: &str) -> Self {
+        self.unregistered_users.push(username.into());
         self
     }
 
@@ -495,6 +502,7 @@ impl InstanceBuilder {
         for (name, _) in self.additional_users.iter() {
             client_names.push(name);
         }
+        client_names.extend(self.unregistered_users.iter().map(String::as_str));
 
         let creds = if let Some(creds) = &self.creds {
             creds.clone()
@@ -936,7 +944,12 @@ impl InstanceBuilder {
         let client = client::Client::new(client_config)?;
 
         let mut additional_users = HashMap::new();
-        for (client_name, _) in self.additional_users.iter() {
+        let extra_clients = self
+            .additional_users
+            .iter()
+            .map(|(name, _)| name)
+            .chain(self.unregistered_users.iter());
+        for client_name in extra_clients {
             let client_config = client::Config {
                 server_hostname: server_hostname.to_string(),
                 bridge_hostname: bridge_hostname.to_string(),

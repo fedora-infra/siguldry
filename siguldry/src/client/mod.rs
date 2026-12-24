@@ -9,7 +9,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::error::ConnectionError;
+use crate::error::{ConnectionError, ServerError};
 use crate::protocol::DigestAlgorithm;
 use crate::protocol::Signature;
 use crate::{
@@ -131,6 +131,10 @@ impl Client {
                         tracing::warn!(
                             "Timed out while attempting to connect with the server; retrying..."
                         );
+                    }
+                    Err(error @ ClientError::Server(ServerError::NoSuchUser(_))) => {
+                        tracing::error!(%error, "The server rejected this client");
+                        return Err(error);
                     }
                     Err(ClientError::Connection(ConnectionError::Protocol(error))) => {
                         tracing::error!(?error, "An unrecoverable protocol error occurred");
