@@ -22,7 +22,7 @@ use zerocopy::{IntoBytes, TryFromBytes};
 use crate::{
     error::ConnectionError,
     nestls::Nestls,
-    protocol::{self, Request, Role},
+    protocol::{self, Request, Role, ServerError},
     server::{config::Config, db, handlers},
 };
 
@@ -223,9 +223,21 @@ async fn handle(
         .peer_common_name()
         .ok_or(protocol::Error::MissingCommonName)?;
     let mut db_conn = db.acquire().await?;
-    let user = db::User::get(&mut db_conn, &user)
-        .await
-        .with_context(|| format!("Failed to look up user '{user}"))?;
+    let user = match db::User::get(&mut db_conn, &user).await {
+        Ok(user) => user,
+        Err(sqlx::Error::RowNotFound) => {
+            tracing::warn!(
+                user,
+                "The client's certificate is valid, but there is no user with that name in the database; \
+                 its requests will be rejected. Add the user with `siguldry-server manage users create`"
+            );
+            drop(db_conn);
+            return reject_unknown_user(&mut conn, user, &config).await;
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("Failed to look up user '{user}'"));
+        }
+    };
     tracing::info!("User authenticated");
     drop(db_conn);
 
@@ -348,6 +360,37 @@ async fn handle(
     .await
     .context("Timed out waiting for connection to close")??;
 
+    Ok(())
+}
+async fn reject_unknown_user(
+    conn: &mut Nestls,
+    user: String,
+    config: &Config,
+) -> Result<(), anyhow::Error> {
+    let idle_timeout = Duration::from_secs(config.idle_client_timeout.get());
+    loop {
+        let request_bytes = match tokio::time::timeout(idle_timeout, read_frame(conn)).await {
+            Ok(frame) => match frame.context("Failed to read incoming request frame")? {
+                Some(bytes) => bytes,
+                None => break,
+            },
+            Err(_elapsed) => break,
+        };
+        let request = serde_json::from_slice::<protocol::OuterRequest>(&request_bytes)?;
+        let response = protocol::OuterResponse {
+            session_id: request.session_id,
+            request_id: request.request_id,
+            response: protocol::Response::Error {
+                reason: ServerError::NoSuchUser(user.clone()),
+            },
+        };
+        let response = serde_json::to_string(&response)?;
+        let frame = protocol::Frame::new(response.len().try_into()?);
+        conn.write_all(frame.as_bytes()).await?;
+        conn.write_all(response.as_bytes()).await?;
+    }
+
+    let _ = tokio::time::timeout(Duration::from_secs(5), conn.shutdown()).await;
     Ok(())
 }
 
