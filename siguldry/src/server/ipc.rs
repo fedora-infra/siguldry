@@ -208,7 +208,7 @@ impl Client {
         }
     }
 
-    #[instrument(skip_all, err, fields(key))]
+    #[instrument(skip_all, fields(key))]
     pub(crate) async fn unlock_request(
         &mut self,
         key: String,
@@ -236,7 +236,7 @@ impl Client {
         }
     }
 
-    #[instrument(skip_all, err, fields(key))]
+    #[instrument(skip_all, fields(key))]
     pub(crate) async fn sign_request(
         &mut self,
         key: String,
@@ -251,7 +251,7 @@ impl Client {
         match response {
             Response::Signatures { signatures } => Ok(signatures),
             Response::Failure { reason } => {
-                tracing::error!(reason, "Failed to unlock key");
+                tracing::error!(reason, "The signing helper failed to sign");
                 Err(ServerError::Internal)
             }
             _ => {
