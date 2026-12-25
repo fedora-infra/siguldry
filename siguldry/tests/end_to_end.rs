@@ -332,6 +332,7 @@ async fn digest_signature() -> anyhow::Result<()> {
 
     let hash = openssl::hash::hash(MessageDigest::sha256(), data)?;
     let digest = hex::encode(hash);
+    let digest_hex = digest.clone();
     let signature = instance
         .client
         .sign(
@@ -360,6 +361,28 @@ async fn digest_signature() -> anyhow::Result<()> {
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout)?;
     assert_eq!("Verified OK\n", stdout);
+
+    // The audit trail must say who signed what.
+    logs_assert(|lines: &[&str]| {
+        let audit: Vec<_> = lines
+            .iter()
+            .filter(|l| l.contains("Signed digest"))
+            .collect();
+        match audit.as_slice() {
+            [line]
+                if line.contains(" INFO ")
+                    && line.contains(keys::CODESIGNING_KEY_NAME)
+                    && line.contains("Sha256")
+                    && line.contains(&digest_hex)
+                    && line.contains("request_id=")
+                    && line.contains("session_id=")
+                    && line.contains("user=") =>
+            {
+                Ok(())
+            }
+            other => Err(format!("expected one complete audit event, got {other:?}")),
+        }
+    });
 
     instance.halt().await?;
     Ok(())

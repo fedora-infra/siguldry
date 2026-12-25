@@ -35,7 +35,7 @@ impl Handler {
         Ok(Self { user, ipc_helper })
     }
 
-    #[instrument(skip_all, err)]
+    #[instrument(skip_all)]
     pub(crate) fn who_am_i(&self) -> Result<Response, ServerError> {
         tracing::debug!("WhoAmI request successfully processed");
         Ok(Response::WhoAmI {
@@ -43,7 +43,7 @@ impl Handler {
         })
     }
 
-    #[instrument(skip_all, err)]
+    #[instrument(skip_all)]
     pub(crate) async fn list_keys(
         &self,
         conn: &mut SqliteConnection,
@@ -73,20 +73,16 @@ impl Handler {
         Ok(Response::ListKeys { keys })
     }
 
-    #[instrument(skip_all, err, fields(key = key))]
+    #[instrument(skip_all, fields(key = key))]
     pub(crate) async fn unlock(
         &mut self,
         key: String,
         password: String,
     ) -> Result<Response, ServerError> {
-        let result = self.ipc_helper.unlock_request(key, password).await;
-        if result.is_err() {
-            tracing::error!("Failed to unlock key");
-        }
-        result
+        self.ipc_helper.unlock_request(key, password).await
     }
 
-    #[instrument(skip_all, err, fields(key = key_name))]
+    #[instrument(skip_all, fields(key = key_name))]
     pub(crate) async fn public_key(
         &self,
         conn: &mut SqliteConnection,
@@ -109,7 +105,7 @@ impl Handler {
         })
     }
 
-    #[instrument(skip_all, err, fields(key = key_name))]
+    #[instrument(skip_all, fields(key = key_name, digest_algorithm = ?digest_algorithm, digest = digest))]
     pub(crate) async fn sign(
         &mut self,
         key_name: &str,
@@ -121,13 +117,13 @@ impl Handler {
             .sign_request(key_name.to_string(), vec![(digest_algorithm, digest)])
             .await?;
 
-        tracing::debug!("Sign request successfully processed");
+        tracing::info!("Signed digest");
         Ok(Response::Sign {
             signature: response.pop().unwrap(),
         })
     }
 
-    #[instrument(skip_all, err, fields(key = key_name))]
+    #[instrument(skip_all, fields(key = key_name, digests = ?digests))]
     pub(crate) async fn sign_all(
         &mut self,
         key_name: &str,
@@ -138,11 +134,11 @@ impl Handler {
             .sign_request(key_name.to_string(), digests)
             .await?;
 
-        tracing::debug!("SignAll request successfully processed");
+        tracing::info!("Signed digests");
         Ok(Response::SignPrehashed { signatures })
     }
 
-    #[instrument(skip_all, err)]
+    #[instrument(skip_all)]
     pub(crate) async fn shutdown(self) -> anyhow::Result<()> {
         tracing::debug!("Shutting down IPC client");
         self.ipc_helper.shutdown().await

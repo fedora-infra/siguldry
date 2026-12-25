@@ -278,24 +278,29 @@ async fn handle(
             }
         };
 
-        let response = match outer_request.request {
-            Request::WhoAmI {} => request_handler.who_am_i(),
-            Request::ListKeys {} => {
-                let mut db_conn = db.acquire().await?;
-                request_handler.list_keys(&mut db_conn, &user).await
-            }
-            Request::Unlock { key, password } => request_handler.unlock(key, password).await,
-            Request::Sign {
-                key,
-                digest_algorithm,
-                digest,
-            } => request_handler.sign(&key, digest_algorithm, digest).await,
-            Request::SignAll { key, digests } => request_handler.sign_all(&key, digests).await,
-            Request::GetKey { key } => {
-                let mut db_conn = db.acquire().await?;
-                request_handler.public_key(&mut db_conn, key).await
-            }
-        };
+        let request_span = tracing::info_span!("request", request_id = outer_request.request_id);
+        let response = async {
+            Ok::<_, anyhow::Error>(match outer_request.request {
+                Request::WhoAmI {} => request_handler.who_am_i(),
+                Request::ListKeys {} => {
+                    let mut db_conn = db.acquire().await?;
+                    request_handler.list_keys(&mut db_conn, &user).await
+                }
+                Request::Unlock { key, password } => request_handler.unlock(key, password).await,
+                Request::Sign {
+                    key,
+                    digest_algorithm,
+                    digest,
+                } => request_handler.sign(&key, digest_algorithm, digest).await,
+                Request::SignAll { key, digests } => request_handler.sign_all(&key, digests).await,
+                Request::GetKey { key } => {
+                    let mut db_conn = db.acquire().await?;
+                    request_handler.public_key(&mut db_conn, key).await
+                }
+            })
+        }
+        .instrument(request_span)
+        .await?;
 
         match response {
             Ok(response) => {
