@@ -129,7 +129,7 @@ enum ProxyMode {
     /// In this mode, systemd accepts the connection and spawns a new unit instance for it; requests
     /// are accepted over stdin and responses sent over stdout.
     ///
-    /// In this mode, every request is isolated in its own process and sytemd sandbox. It's best used
+    /// In this mode, every request is isolated in its own process and systemd sandbox. It's best used
     /// when the client provides the secret to unlock the signing key, and when the request volume is
     /// relatively low and maximum isolation between clients is desirable.
     AcceptYes,

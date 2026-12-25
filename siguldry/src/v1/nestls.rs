@@ -3,7 +3,7 @@
 
 //! Nested TLS session support.
 //!
-//! This implemetation is compatible with [sigul][1] version 1.2.
+//! This implementation is compatible with [sigul][1] version 1.2.
 //!
 //! [1]: https://pagure.io/sigul
 
@@ -87,7 +87,7 @@ impl Nestls {
     ///
     /// When we read data _from_ the outer stream, it can either be destined for the outer session
     /// or for the nested TLS session. However, the Sigul implementation seems to forbid interlacing
-    /// inner and outer chunks, so this function returns an error if any outer chunks are recieved.
+    /// inner and outer chunks, so this function returns an error if any outer chunks are received.
     ///
     /// The outer stream is returned when the inner TLS session ends; users can retrieve this via
     /// the [`Nestls::into_outer`] function.
@@ -104,12 +104,12 @@ impl Nestls {
         // Without this, calling `client_inner_tls.read_buf` would always immediately complete.
         let mut sent_inner_eof = false;
         // Buffer for incoming data; this should grow to no larger than [`MAX_READ_BUF`] as we
-        // limit the stream to ensure we don't read past an incoming chunk boundry.
+        // limit the stream to ensure we don't read past an incoming chunk boundary.
         let mut read_buffer = vec![];
         let mut outer_stream = outer_stream.take(MAX_CHUNK_SIZE.into());
         loop {
             // Calculate the limit to apply when reading from the stream to ensure we don't cross a
-            // chunk boundry. This is important since we must return the stream at the start of an
+            // chunk boundary. This is important since we must return the stream at the start of an
             // outer TLS session chunk.
             //
             // This also ensures we maintain a reasonable buffer size, so we may read a chunk across
@@ -144,7 +144,7 @@ impl Nestls {
                     // Python implementation, in which case this must be adjusted to split out the
                     // traffic.
                     return Err(Error::ProtocolViolation(
-                        "outer TLS data receieved while inner TLS session is active".to_string(),
+                        "outer TLS data received while inner TLS session is active".to_string(),
                     ));
                 }
             };

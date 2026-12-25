@@ -329,7 +329,7 @@ The `prefect_count` setting controls [how many unacknowledged messages](https://
 
 If a message is not processed successfully, it will be requeued and redelivered by the broker. Sometimes this is because there's a client bug, or the message is otherwise referencing "bad" data. At the moment, the AMQP client does not dead-letter messages, so it will spin forever on a bad message until an admin examines it.
 
-The `redelivery_delay` is an artifical delay applied to a message that is flagged as being previously delivered to ensure we don't spin too fast.
+The `redelivery_delay` is an artificial delay applied to a message that is flagged as being previously delivered to ensure we don't spin too fast.
 
 ### RPM
 

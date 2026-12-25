@@ -618,7 +618,7 @@ pub struct KeyAccess {
     ///            | encrypted_passphrase |
     ///            ------------------------
     ///
-    /// If PKCS#11 *is* in use, the value stored in this field is contructed like this:
+    /// If PKCS#11 *is* in use, the value stored in this field is constructed like this:
     ///
     ///         ------------------------------
     ///         | Secret used to encrypt key |
@@ -1178,7 +1178,7 @@ mod tests {
         .await;
 
         match result {
-            Ok(_) => panic!("Database missing foreign key contraint on key_algorithm"),
+            Ok(_) => panic!("Database missing foreign key constraint on key_algorithm"),
             Err(sqlx::Error::Database(error)) => {
                 assert_eq!(error.kind(), ErrorKind::ForeignKeyViolation);
             }

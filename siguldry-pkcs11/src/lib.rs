@@ -130,7 +130,7 @@ static TOKENS: LazyLock<Arc<Mutex<Option<Vec<protocol::Key>>>>> =
 static SESSIONS: LazyLock<Arc<Mutex<HashMap<u64, Session>>>> =
     LazyLock::new(|| Arc::new(Mutex::new(HashMap::new())));
 
-// Implemented as decribed in Section 5.4.1 of the PKCS #11 specification, version 3.2.
+// Implemented as described in Section 5.4.1 of the PKCS #11 specification, version 3.2.
 #[instrument(ret)]
 extern "C" fn C_Initialize(pInitArgs: *mut ::std::os::raw::c_void) -> CK_RV {
     if !pInitArgs.is_null() {
@@ -248,7 +248,7 @@ extern "C" fn C_Initialize(pInitArgs: *mut ::std::os::raw::c_void) -> CK_RV {
     CKR_OK
 }
 
-// Implemented as decribed in Section 5.4.2 of the PKCS #11 specification, version 3.2.
+// Implemented as described in Section 5.4.2 of the PKCS #11 specification, version 3.2.
 #[instrument(ret)]
 extern "C" fn C_Finalize(pReserved: *mut ::std::os::raw::c_void) -> CK_RV {
     if pReserved.is_null() {
@@ -261,7 +261,7 @@ extern "C" fn C_Finalize(pReserved: *mut ::std::os::raw::c_void) -> CK_RV {
     }
 }
 
-// Implemented as decribed in Section 5.4.3 of the PKCS #11 specification, version 3.2.
+// Implemented as described in Section 5.4.3 of the PKCS #11 specification, version 3.2.
 #[instrument(ret)]
 extern "C" fn C_GetInfo(pInfo: CK_INFO_PTR) -> CK_RV {
     const INFO: CK_INFO = CK_INFO {
@@ -325,7 +325,7 @@ extern "C" fn C_GetInfo_3_2(pInfo: CK_INFO_PTR) -> CK_RV {
     }
 }
 
-/// Implemented as decribed in Section 5.4.4 of the PKCS #11 specification, version 3.2.
+/// Implemented as described in Section 5.4.4 of the PKCS #11 specification, version 3.2.
 ///
 /// # Safety
 ///
@@ -350,7 +350,7 @@ pub unsafe extern "C" fn C_GetFunctionList(ppFunctionList: *mut CK_FUNCTION_LIST
     }
 }
 
-/// Implemented as decribed in Section 5.4.5 of the PKCS #11 specification, version 3.2.
+/// Implemented as described in Section 5.4.5 of the PKCS #11 specification, version 3.2.
 ///
 /// # Safety
 ///
@@ -400,7 +400,7 @@ pub unsafe extern "C" fn C_GetInterfaceList(
     }
 }
 
-/// Implemented as decribed in Section 5.4.6 of the PKCS #11 specification, version 3.2.
+/// Implemented as described in Section 5.4.6 of the PKCS #11 specification, version 3.2.
 ///
 /// # Safety
 ///
@@ -557,7 +557,7 @@ extern "C" fn C_GetSlotInfo(slotID: CK_SLOT_ID, pInfo: CK_SLOT_INFO_PTR) -> CK_R
     tracing::debug!(token.name, "Populating slot info for token");
     let mut slot_description = token.name;
     if slot_description.len() > 64 {
-        // Ensure we don't split on a character boundry; once MSRV is 1.91+ we can use floor_char_boundry()
+        // Ensure we don't split on a character boundary; once MSRV is 1.91+ we can use floor_char_boundary()
         let mut index = 63;
         while !slot_description.is_char_boundary(index) {
             index -= 1;
@@ -615,7 +615,7 @@ extern "C" fn C_GetTokenInfo(slotID: CK_SLOT_ID, pInfo: CK_TOKEN_INFO_PTR) -> CK
     // its public key.
     let mut serial_number = token.handle.clone();
     if serial_number.len() > 16 {
-        // Ensure we don't split on a character boundry; once MSRV is 1.91+ we can use floor_char_boundry()
+        // Ensure we don't split on a character boundary; once MSRV is 1.91+ we can use floor_char_boundary()
         let mut index = 15;
         while !serial_number.is_char_boundary(index) {
             index -= 1;
@@ -628,7 +628,7 @@ extern "C" fn C_GetTokenInfo(slotID: CK_SLOT_ID, pInfo: CK_TOKEN_INFO_PTR) -> CK
 
     let mut label = token.name.clone();
     if label.len() > 32 {
-        // Ensure we don't split on a character boundry; once MSRV is 1.91+ we can use floor_char_boundry()
+        // Ensure we don't split on a character boundary; once MSRV is 1.91+ we can use floor_char_boundary()
         let mut index = 31;
         while !label.is_char_boundary(index) {
             index -= 1;

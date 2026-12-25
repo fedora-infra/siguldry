@@ -40,7 +40,7 @@ use crate::server::{config::Pkcs11Binding, db};
 
 /// The intermediate data format for secrets.
 ///
-/// This structure is serialized and, depending on what type of secret it is, futher encrypted.
+/// This structure is serialized and, depending on what type of secret it is, further encrypted.
 /// Private keys which have been encrypted with a server-generated secret can be bound with
 /// PKCS11 tokens before being serialized and written to the database.
 ///

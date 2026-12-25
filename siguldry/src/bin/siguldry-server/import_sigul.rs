@@ -546,7 +546,7 @@ pub async fn migrate_sigul(
                 .iter()
                 .find(|k| k.id == sigul_key_access.key_id)
                 .ok_or_else(|| {
-                    anyhow::anyhow!("foreign key constrait violation on sigul's key access key_id")
+                    anyhow::anyhow!("foreign key constraint violation on sigul's key access key_id")
                 })?;
             if sigul_key.keytype == SigulKeyType::Pkcs11 {
                 println!(
