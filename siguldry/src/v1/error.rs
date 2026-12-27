@@ -31,10 +31,10 @@ pub enum ClientError {
 
     /// Returned in the event that an error occurred while communicating with the Sigul bridge or
     /// Sigul server. This may be a result of a transient networking problem, or because of a more
-    /// permanent issue such and invalid configuration, or event a client bug.
+    /// permanent issue such as an invalid configuration, or even a client bug.
     ///
     /// Retrying the operation that led to this error should be safe, although whether subsequent
-    /// attempts fail or succeed depend on the specific error.  Refer to [`ConnectionError`] for
+    /// attempts fail or succeed depends on the specific error.  Refer to [`ConnectionError`] for
     /// details on the possible errors and if retrying is advisable.
     #[error("connection error with Sigul bridge or server: {0}")]
     Connection(#[from] ConnectionError),
@@ -57,7 +57,7 @@ pub enum ClientError {
 
     /// Generic error that indicates a fatal error, likely due to a bug in the client.
     ///
-    /// Retrying the operation will not help, and this should be reported as bug.
+    /// Retrying the operation will not help, and this should be reported as a bug.
     #[error(transparent)]
     Fatal(#[from] anyhow::Error),
 }
@@ -165,7 +165,7 @@ impl From<u32> for Sigul {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConnectionError {
-    /// An I/O occurred.
+    /// An I/O error occurred.
     ///
     /// This is very likely due to temporary networking issues and the operation
     /// should be retried.

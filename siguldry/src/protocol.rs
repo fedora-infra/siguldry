@@ -3,7 +3,7 @@
 
 //! The structures used in the Siguldry protocol.
 //!
-//! All structures described in this documenation are to be sent in network byte order (big endian).
+//! All structures described in this documentation are to be sent in network byte order (big endian).
 //!
 //! # Outer TLS Session
 //!
@@ -171,7 +171,7 @@ impl std::fmt::Display for BridgeStatus {
 
 /// The bridge sends this acknowledgement to connections after receiving the protocol header.
 /// The client and server can use this to determine if the inner connection can proceed, and
-/// it also includes a session ID so logs across the services can be corrolated.
+/// it also includes a session ID so logs across the services can be correlated.
 #[derive(IntoBytes, Immutable, KnownLayout, TryFromBytes, Debug, Clone)]
 pub(crate) struct ProtocolAck {
     pub(crate) session_id: U128,
@@ -501,7 +501,7 @@ pub enum SignaturePayload {
     /// The PureEdDSA signature bytes.
     ///
     /// This will be either 64 bytes for Ed25519 signatures, with the first 32 octets being
-    /// the R value, and the second 32 octets being the S value (little-endian) as decribed
+    /// the R value, and the second 32 octets being the S value (little-endian) as described
     /// in RFC 8032 Section 5.1.6, or it will be 114 bytes for Ed448 signatures, with the
     /// first 57 octets being the R value, and the second 57 octets being the S value
     /// (little-endian) as described in RFC 8032 Section 5.2.6.

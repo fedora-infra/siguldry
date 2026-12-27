@@ -307,7 +307,7 @@ fn sign_attached() -> Result<()> {
     Ok(())
 }
 
-// Test the daemon reponds gracefully to the unlock command, which is not supported.
+// Test the daemon responds gracefully to the unlock command, which is not supported.
 #[test]
 fn unlock() -> Result<()> {
     let mut pinfile = NamedTempFile::new()?;
@@ -334,7 +334,7 @@ fn unlock() -> Result<()> {
     Ok(())
 }
 
-// Test the daemon reponds gracefully to the kill command, which is not supported.
+// Test the daemon responds gracefully to the kill command, which is not supported.
 #[test]
 fn kill() -> Result<()> {
     let mut client_command = Command::new("pesign-client");

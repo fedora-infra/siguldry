@@ -126,7 +126,7 @@ def read_fields(read_fn):
 
 
 def format_fields(fields):
-    '''Return fields formated using the protocol.
+    '''Return fields formatted using the protocol.
 
     Raise ValueError on invalid values.
 

@@ -63,7 +63,7 @@ pub enum Command {
         /// care should be taken to ensure this directory is not world-readable.
         /// This directory should be read/writeable only to the service owner/group.
         /// Temporary files created within this directory are readable only to the
-        /// owner, so users in the group can only acceess the socket.
+        /// owner, so users in the group can only access the socket.
         ///
         /// When run under systemd, providing a `RuntimeDirectory=` directive will
         /// set the environment variable automatically for you.

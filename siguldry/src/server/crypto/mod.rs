@@ -261,7 +261,7 @@ fn openssl_keys_to_openpgp(
     // OpenSSL doesn't seem to have a way to get the key type so you have to do this
     // absurd probing with `is_a()`. Sequoia doesn't let us get the private key material
     // back or combine it into a hybrid key after building the individual keys so we have
-    // to build a pontential hybrid pair up front, we can't just turn two OpenSSL keys to
+    // to build a potential hybrid pair up front, we can't just turn two OpenSSL keys to
     // Sequoia types and deal with the hybrid bit later.
     //
     // Please, save me.

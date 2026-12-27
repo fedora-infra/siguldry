@@ -128,7 +128,7 @@ async fn consume<K: KojiOps>(
                 message
             }
             _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                // Restart the loop occassionally so the active tasks are drained and metrics are accurate.
+                // Restart the loop occasionally so the active tasks are drained and metrics are accurate.
                 continue;
             }
             _ = sign_context.halt_token.cancelled() => {

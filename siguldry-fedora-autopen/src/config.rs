@@ -395,7 +395,7 @@ pub struct Ima {
 ///
 /// `<basetag>-side-<seq_id>-testing-pending`
 ///
-/// An example tag heirarchy would be an `f44-build` base tag, so a sidetag would look
+/// An example tag hierarchy would be an `f44-build` base tag, so a sidetag would look
 /// like `f44-build-side-42`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

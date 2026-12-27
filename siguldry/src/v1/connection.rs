@@ -493,9 +493,9 @@ impl Connection<state::InnerFinished> {
         // the response has no payload, the total payload length of 0 is sent, and
         // no chunks of payload data follow.
         //
-        // The Sigul 1.2 implemention _always_ writes the payload size in its own chunk. Rather than
+        // The Sigul 1.2 implementation _always_ writes the payload size in its own chunk. Rather than
         // attempt to write a generic chunk parser and all that, we'll do this manual read. Additionally,
-        // the Sigul 1.2 implementation always aligns the payload to a chunk boundry so we don't attempt
+        // the Sigul 1.2 implementation always aligns the payload to a chunk boundary so we don't attempt
         // to deal with that case, either.
         let chunk_size = self.stream.read_u32().await?;
         debug_assert_eq!(chunk_size as usize, std::mem::size_of::<u64>());
@@ -529,7 +529,7 @@ impl Connection<state::InnerFinished> {
                     .context("payload size overflowed a u64")?;
                 current_chunk = current_chunk
                     .checked_sub(bytes_read)
-                    .context("read across a chunk boundry")?;
+                    .context("read across a chunk boundary")?;
                 if total_read == payload_length {
                     tracing::info!(payload_length, "Sigul server payload received");
                     break;
