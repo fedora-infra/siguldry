@@ -217,14 +217,7 @@ impl ProxyClient {
     pub fn new(socket_path: PathBuf) -> anyhow::Result<Self> {
         let (request_tx, mut request_rx) = tokio::sync::mpsc::unbounded_channel::<ChannelRequest>();
 
-        // Fail quickly if the socket doesn't exist. The connection would also fail,
-        // but would only be visible to the caller when shutdown and the thread joins.
-        if !socket_path.exists() {
-            return Err(anyhow::anyhow!(
-                "The socket at {} doesn't exist",
-                socket_path.display()
-            ));
-        }
+        let (startup_tx, startup_rx) = std::sync::mpsc::channel::<anyhow::Result<()>>();
 
         let rt_thread = std::thread::Builder::new()
             .name("proxy-client-rt".to_string())
@@ -233,9 +226,16 @@ impl ProxyClient {
                     .enable_all()
                     .build()?;
                 runtime.block_on(async move {
-                    let mut client = IpcClient::new(&socket_path)
-                        .await
-                        .context("Failed to create proxy client")?;
+                    let mut client = match IpcClient::new(&socket_path).await {
+                        Ok(client) => {
+                            startup_tx.send(Ok(()))?;
+                            client
+                        }
+                        Err(error) => {
+                            startup_tx.send(Err(error))?;
+                            return Ok(());
+                        }
+                    };
                     tracing::info!(?socket_path, "Proxy client connected");
                     // In the future when an version bump occurs we can use this to decide what to send
                     // and what to expect in response.
@@ -261,6 +261,9 @@ impl ProxyClient {
 
                 Ok::<_, anyhow::Error>(())
             })?;
+        startup_rx
+            .recv()
+            .context("Proxy thread exited before reporting connection status")??;
         Ok(Self {
             rt_thread,
             request_tx,

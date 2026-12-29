@@ -14,10 +14,14 @@ The module was written using version 3.2 of the specification, but provides inte
 ## Configuration
 
 The module communicates with the Siguldry server using a Unix socket provided by `siguldry-client
-proxy`.  This socket needs to be configured before using this module.
+proxy`.  This socket needs to be configured before performing signing operations.
 
 To do so, start the systemd socket `siguldry-client-proxy.socket`. Refer to the documentation for
 `siguldry-client proxy` for more details.
+
+If the proxy socket does not exist or the connection is refused, the module logs a warning
+and initializes successfully, but reports no available slots. Other connection errors still
+cause initialization to fail.
 
 The module reads three environment variables:
 
