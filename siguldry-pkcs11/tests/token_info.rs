@@ -145,6 +145,42 @@ async fn get_invalid_slot_info() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn list_slots_without_proxy() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    // SAFETY: nextest runs this test in its own process, before any proxy threads start.
+    unsafe {
+        std::env::set_var(
+            "LIBSIGULDRY_PKCS11_PROXY_PATH",
+            dir.path().join("missing.sock"),
+        );
+    }
+
+    let pkcs11 = initialize_module()?;
+    assert!(pkcs11.get_all_slots()?.is_empty());
+    pkcs11.finalize()?;
+    Ok(())
+}
+
+#[test]
+fn list_slots_with_inactive_proxy() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let socket_path = dir.path().join("inactive.sock");
+
+    // Bind to the socket and immediately drop the listener to simulate an inactive proxy.
+    let listener = std::os::unix::net::UnixListener::bind(&socket_path)?;
+    drop(listener);
+
+    // SAFETY: nextest runs this test in its own process, before any proxy threads start.
+    unsafe {
+        std::env::set_var("LIBSIGULDRY_PKCS11_PROXY_PATH", &socket_path);
+    }
+    let pkcs11 = initialize_module()?;
+    assert!(pkcs11.get_all_slots()?.is_empty());
+    pkcs11.finalize()?;
+    Ok(())
+}
+
 #[tokio::test]
 #[tracing_test::traced_test]
 async fn list_slots() -> anyhow::Result<()> {

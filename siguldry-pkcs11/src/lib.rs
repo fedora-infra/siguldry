@@ -178,6 +178,21 @@ extern "C" fn C_Initialize(pInitArgs: *mut ::std::os::raw::c_void) -> CK_RV {
     let mut proxy_client = match ProxyClient::new(path.clone()) {
         Ok(client) => client,
         Err(error) => {
+            if let Some(io_error) = error.downcast_ref::<std::io::Error>()
+                && matches!(
+                    io_error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                )
+            {
+                let mut tokens = TOKENS.lock().expect("tokens lock is poisoned");
+                if tokens.is_some() {
+                    tracing::error!("The module was already initialized");
+                    return CKR_CRYPTOKI_ALREADY_INITIALIZED;
+                }
+                *tokens = Some(Vec::new());
+                tracing::warn!(?error, socket=?path, "Proxy unavailable, reporting no slots");
+                return CKR_OK;
+            }
             tracing::error!(?error, socket=?path, "Failed to connect to the siguldry client proxy");
             return CKR_FUNCTION_FAILED;
         }
@@ -230,19 +245,13 @@ extern "C" fn C_Initialize(pInitArgs: *mut ::std::os::raw::c_void) -> CK_RV {
     };
 
     let mut client = CLIENT.lock().expect("client lock is poisoned");
-    if client.is_some() {
+    let mut tokens = TOKENS.lock().expect("tokens lock is poisoned");
+    if client.is_some() || tokens.is_some() {
         tracing::error!("The module was already initialized");
         return CKR_CRYPTOKI_ALREADY_INITIALIZED;
-    } else {
-        *client = Some(proxy_client);
     }
-    let mut tokens = TOKENS.lock().expect("tokens lock is poisoned");
-    if tokens.is_some() {
-        tracing::error!("The module tokens were already initialized but the client was not!");
-        return CKR_CRYPTOKI_ALREADY_INITIALIZED;
-    } else {
-        *tokens = Some(keys);
-    }
+    *client = Some(proxy_client);
+    *tokens = Some(keys);
 
     tracing::info!("Initialized siguldry-pkcs11 successfully");
     CKR_OK
