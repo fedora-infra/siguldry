@@ -143,6 +143,14 @@ enum SigulKeyType {
     Pkcs11,
 }
 
+impl FromStr for SigulKeyType {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<&str> for SigulKeyType {
     type Error = anyhow::Error;
 

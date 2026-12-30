@@ -141,6 +141,14 @@ pub enum PublicKeyMaterialType {
     OpenPgpCert,
 }
 
+impl FromStr for PublicKeyMaterialType {
+    type Err = anyhow::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value)
+    }
+}
+
 impl TryFrom<&str> for PublicKeyMaterialType {
     type Error = anyhow::Error;
 
